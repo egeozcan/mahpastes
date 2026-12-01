@@ -803,6 +803,21 @@ export class AppHelper {
         }
       } catch {}
 
+      // Global shortcuts are kept in desktop-prefs.json (headless runs
+      // register nothing system-wide): end any recording and put every
+      // action back on its default.
+      try {
+        (window as any).stopGlobalShortcutRecording?.();
+        // @ts-ignore
+        const GS = window.go?.main?.GlobalShortcutService;
+        if (GS?.GetGlobalShortcuts) {
+          const current = await GS.GetGlobalShortcuts();
+          for (const sc of current.shortcuts || []) {
+            if (sc.combo !== sc.default_combo) await GS.SetGlobalShortcut(sc.id, sc.default_combo).catch(() => {});
+          }
+        }
+      } catch {}
+
       // Reset rich text paste the same way (cache and stored value).
       try {
         const setPasteHtmlBehavior = (window as any).setPasteHtmlBehavior;

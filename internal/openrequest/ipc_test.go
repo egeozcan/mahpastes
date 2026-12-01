@@ -320,6 +320,23 @@ func TestSendDeliversPasteClipboard(t *testing.T) {
 	}
 }
 
+// --edit-clipboard from a second launch reaches the holder as a paste to edit,
+// even from a sender that sets only the edit flag.
+func TestSendDeliversEditClipboard(t *testing.T) {
+	dataDir := shortDataDir(t)
+	_, got := startServer(t, dataDir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := Send(ctx, dataDir, Request{EditClipboard: true, Activate: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := Request{PasteClipboard: true, EditClipboard: true, Activate: true}
+	if r := <-got; !reflect.DeepEqual(r, want) {
+		t.Fatalf("handler got %#v, want %#v", r, want)
+	}
+}
+
 // The instance lock is per inode, so every spelling of one data directory
 // loses it to the holder; each must then reach the holder's socket.
 func TestSocketPathSameForEverySpellingOfADataDir(t *testing.T) {

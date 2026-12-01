@@ -241,17 +241,17 @@ Customize shortcuts from **Menu Drawer → Settings → Keyboard Shortcuts**:
 
 ![Keyboard shortcut settings](/img/screenshots/shortcuts-settings.png)
 
-## Global Shortcuts (Linux)
+## Global Shortcuts
 
-The shortcuts above work while the mahpastes window has focus. mahpastes has no system-wide hotkey of
-its own, but on Linux its desktop entry (installed by `make install`) offers actions your desktop can
-bind to a global key:
+The shortcuts above work while the mahpastes window has focus. Two more work from any app:
 
-- **Save Clipboard as Clip** saves the current clipboard as a new clip, like pasting into the window.
-- **Show mahpastes** brings the window forward.
+| Action | macOS | Windows and Linux |
+|--------|-------|-------------------|
+| Save clipboard as a clip | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">V</span> | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Alt</span> + <span className="keyboard-key">Shift</span> + <span className="keyboard-key">V</span> |
+| Save clipboard and edit it | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">E</span> | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Alt</span> + <span className="keyboard-key">Shift</span> + <span className="keyboard-key">E</span> |
 
-On KDE Plasma, open System Settings > Keyboard > Shortcuts, choose **Add New > Application...**, pick
-mahpastes and assign keys to its actions. On GNOME and other desktops, add a custom shortcut that runs
-`~/.local/bin/mahpastes --paste-clipboard` (or just `~/.local/bin/mahpastes` to show the window). See
-[Save the Clipboard from a Global Shortcut](../features/clipboard-management.md#save-the-clipboard-from-a-global-shortcut-linux)
+Change or remove them under **Settings → Global Shortcuts**. Under Wayland on Linux, bind
+`~/.local/bin/mahpastes --paste-clipboard` or `--edit-clipboard` in your desktop's keyboard settings
+instead. See
+[Save the Clipboard from a Global Shortcut](../features/clipboard-management.md#save-the-clipboard-from-a-global-shortcut)
 for details.

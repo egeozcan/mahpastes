@@ -211,8 +211,9 @@ What the installed app registers with the operating system:
   `io.github.egeozcan.mahpastes`; builds from before it was fixed used `com.wails.mahpastes`, so after
   upgrading from one of those macOS asks once more for folder and local network access.
 - **Linux**: `make install` writes a desktop entry that lists mahpastes under **Open With** for text,
-  Markdown, images, PDF and JSON, handles `mahpastes://` links, and adds a **Save Clipboard as Clip**
-  action you can bind to a global shortcut ([details](../features/clipboard-management.md#save-the-clipboard-from-a-global-shortcut-linux)).
+  Markdown, images, PDF and JSON, handles `mahpastes://` links, and adds **Save Clipboard as Clip** and
+  **Save Clipboard and Edit** actions you can bind to a key where the built-in global shortcuts cannot
+  register (Wayland; [details](../features/clipboard-management.md#save-the-clipboard-from-a-global-shortcut)).
 - **Windows**: dropping files on `mahpastes.exe` imports them. Add a **Send to** entry yourself as
   described in [Send to on Windows](../features/clipboard-management.md#send-to-on-windows); the zip
   release registers nothing, including `mahpastes://` links.

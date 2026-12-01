@@ -65,6 +65,11 @@ func TestFromArgs(t *testing.T) {
 			want: Request{Activate: true, PasteClipboard: true, Files: []string{abs("/tmp/a.png")}},
 		},
 		{
+			name: "the edit flag pastes and edits",
+			args: []string{"--edit-clipboard"},
+			want: Request{Activate: true, PasteClipboard: true, EditClipboard: true},
+		},
+		{
 			name: "after a double dash the paste flag is a file name",
 			args: []string{"--", "--paste-clipboard"},
 			want: Request{Activate: true, Files: []string{filepath.Join(cwd, "--paste-clipboard")}},
@@ -158,6 +163,7 @@ func TestStripOwnFlags(t *testing.T) {
 		{[]string{"mahpastes", "--paste-clipboard"}, []string{"mahpastes"}},
 		{[]string{"mahpastes", "-loglevel", "debug", "--paste-clipboard", "a.png"}, []string{"mahpastes", "-loglevel", "debug", "a.png"}},
 		{[]string{"mahpastes", "--", "--paste-clipboard"}, []string{"mahpastes", "--", "--paste-clipboard"}},
+		{[]string{"mahpastes", "--edit-clipboard", "-loglevel", "debug"}, []string{"mahpastes", "-loglevel", "debug"}},
 		{[]string{"mahpastes", "--hidden", "-loglevel", "debug"}, []string{"mahpastes", "-loglevel", "debug"}},
 		{[]string{"mahpastes", "--", "--hidden"}, []string{"mahpastes", "--", "--hidden"}},
 		// The program name is never touched, whatever it is called.
@@ -213,6 +219,7 @@ func TestFromArgsLinkLaunchCarriesNothingElse(t *testing.T) {
 	}{
 		{"flag after the link", []string{"mahpastes://clip/1", PasteClipboardFlag}},
 		{"flag before the link", []string{PasteClipboardFlag, "mahpastes://clip/1"}},
+		{"edit flag after the link", []string{"mahpastes://clip/1", EditClipboardFlag}},
 		{"file after the link", []string{"mahpastes://clip/1", secret}},
 		{"file URL after the link", []string{"mahpastes://clip/1", "file:///etc/passwd"}},
 		{"after a flag terminator", []string{"mahpastes://clip/1", "--", secret}},

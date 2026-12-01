@@ -1571,6 +1571,64 @@ export namespace main {
 	        this.path = source["path"];
 	    }
 	}
+	export class GlobalShortcut {
+	    id: string;
+	    label: string;
+	    combo: string;
+	    default_combo: string;
+	    active: boolean;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GlobalShortcut(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.label = source["label"];
+	        this.combo = source["combo"];
+	        this.default_combo = source["default_combo"];
+	        this.active = source["active"];
+	        this.error = source["error"];
+	    }
+	}
+	export class GlobalShortcutSettings {
+	    platform: string;
+	    supported: boolean;
+	    unsupported_reason: string;
+	    shortcuts: GlobalShortcut[];
+	
+	    static createFrom(source: any = {}) {
+	        return new GlobalShortcutSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.platform = source["platform"];
+	        this.supported = source["supported"];
+	        this.unsupported_reason = source["unsupported_reason"];
+	        this.shortcuts = this.convertValues(source["shortcuts"], GlobalShortcut);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class NotificationStatus {
 	    supported: boolean;
 	    enabled: boolean;
@@ -1599,6 +1657,7 @@ export namespace main {
 	    links: openrequest.Link[];
 	    unsupported_links: string[];
 	    paste_clipboard: boolean;
+	    edit_clipboard: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new OpenRequests(source);
@@ -1613,6 +1672,7 @@ export namespace main {
 	        this.links = this.convertValues(source["links"], openrequest.Link);
 	        this.unsupported_links = source["unsupported_links"];
 	        this.paste_clipboard = source["paste_clipboard"];
+	        this.edit_clipboard = source["edit_clipboard"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

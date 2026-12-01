@@ -37,8 +37,11 @@ type OpenRequests struct {
 	// received, to be reported.
 	UnsupportedLinks []string `json:"unsupported_links"`
 	// PasteClipboard asks the frontend to save the system clipboard as a
-	// clip (the --paste-clipboard launch flag).
+	// clip (the --paste-clipboard launch flag, a global shortcut).
 	PasteClipboard bool `json:"paste_clipboard"`
+	// EditClipboard asks for the saved clip to be opened in the editor
+	// afterwards (--edit-clipboard, the "save and edit" global shortcut).
+	EditClipboard bool `json:"edit_clipboard"`
 }
 
 // submitOpenRequest is the single entry point for everything the OS or a
@@ -67,6 +70,14 @@ func (d *App) attachOpenRequests(b *wailsbridge.Bridge) {
 		return
 	}
 	d.openRequests.Attach(b.ShowWindow, func() { b.Emit(openRequestEvent) })
+}
+
+// ShowWindow brings the window forward: shown, unminimised and, on macOS,
+// with the app activated. The frontend calls it when work started in the
+// background (a global shortcut's clipboard capture) needs an answer from the
+// user, such as which of a pasted path or its file to keep.
+func (d *App) ShowWindow() {
+	d.bridge.ShowWindow()
 }
 
 // hideUnlessWindowAsked is the load-time hide of a macOS hidden start. It is
@@ -151,7 +162,8 @@ func (d *App) TakeOpenRequests() (OpenRequests, error) {
 		return out, nil
 	}
 	req := d.openRequests.Take()
-	out.PasteClipboard = req.PasteClipboard
+	out.PasteClipboard = req.PasteClipboard || req.EditClipboard
+	out.EditClipboard = req.EditClipboard
 	for _, raw := range req.URLs {
 		link, err := openrequest.ParseLink(raw)
 		if err != nil {

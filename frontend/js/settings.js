@@ -22,6 +22,7 @@ function openSettings() {
     loadFileProviderSettings();
     if (typeof window.loadOSNotificationSettings === 'function') window.loadOSNotificationSettings();
     loadDesktopLifecycleSettings();
+    if (typeof window.loadGlobalShortcutSettings === 'function') window.loadGlobalShortcutSettings();
     settingsModal.removeAttribute('inert');
     settingsModal.classList.remove('opacity-0', 'pointer-events-none');
     settingsModal.classList.add('opacity-100');
@@ -34,6 +35,7 @@ function openSettings() {
 
 function closeSettings() {
     stopRecording();
+    if (typeof window.stopGlobalShortcutRecording === 'function') window.stopGlobalShortcutRecording();
     if (settingsFocusTrapCleanup) {
         settingsFocusTrapCleanup();
         settingsFocusTrapCleanup = null;

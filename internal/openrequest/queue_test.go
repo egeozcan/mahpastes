@@ -129,6 +129,33 @@ func TestQueuePasteClipboard(t *testing.T) {
 	}
 }
 
+// A paste and an edit of the clipboard before a drain are one paste that is
+// then edited, in either order; an edit request never activates by itself
+// unless it asks to.
+func TestQueueEditClipboardWinsOverPaste(t *testing.T) {
+	for _, order := range [][]Request{
+		{{PasteClipboard: true}, {EditClipboard: true}},
+		{{EditClipboard: true}, {PasteClipboard: true}},
+	} {
+		q := NewQueue(time.Millisecond)
+		var activated atomic.Int32
+		q.Attach(func() { activated.Add(1) }, func() {})
+		for _, r := range order {
+			q.Submit(r)
+		}
+		got := q.Take()
+		if !got.PasteClipboard || !got.EditClipboard {
+			t.Fatalf("Take() = %#v, want one paste to edit", got)
+		}
+		if activated.Load() != 0 {
+			t.Fatal("a request without Activate brought the window forward")
+		}
+		if again := q.Take(); again.PasteClipboard || again.EditClipboard {
+			t.Fatalf("edit survived Take: %#v", again)
+		}
+	}
+}
+
 // A second launch can reach the instance socket while the first is still
 // starting (a login start, the user clicking the shortcut meanwhile): the
 // request is acknowledged, so its activation must not be lost.

@@ -1728,6 +1728,23 @@
                         Reset All to Defaults
                     </button>
                 </div>
+                <!-- Global Shortcuts (desktop app only; shown when the binding exists) -->
+                <div id="global-shortcuts-settings" class="hidden pt-4 border-t border-stone-100" data-testid="global-shortcuts-settings">
+                    <h3 class="text-xs font-semibold text-stone-600 uppercase tracking-wider mb-3 flex items-center gap-2">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418"/>
+                        </svg>
+                        Global Shortcuts
+                    </h3>
+                    <p class="text-[11px] text-stone-500 mb-3" data-testid="global-shortcuts-intro">
+                        Save what is on the clipboard while you work in any other app. Click a key badge and press the new combination to change it.
+                    </p>
+                    <div id="global-shortcuts-list" data-testid="global-shortcuts-list">
+                        <!-- Rendered by global-shortcuts-settings.js -->
+                    </div>
+                    <p id="global-shortcuts-unsupported" class="hidden text-[11px] text-stone-600" data-testid="global-shortcuts-unsupported"></p>
+                    <p id="global-shortcuts-note" class="text-[11px] text-stone-400 mt-2" data-testid="global-shortcuts-note"></p>
+                </div>
                 <!-- Pasted File Paths (desktop-only: the server cannot see the viewer's filesystem) -->
                 <div class="desktop-only pt-4 border-t border-stone-100" data-testid="settings-paste-path-section">
                     <h3 class="text-xs font-semibold text-stone-600 uppercase tracking-wider mb-3 flex items-center gap-2">
@@ -2775,6 +2792,7 @@
     <script src="js/os-notifications.js"></script>
     <script src="js/app-info.js"></script>
     <script src="js/desktop-lifecycle-settings.js"></script>
+    <script src="js/global-shortcuts-settings.js"></script>
     <script src="js/settings.js"></script>
     <script src="js/maintenance.js"></script>
     <script src="js/import-wizard.js"></script>

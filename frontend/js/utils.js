@@ -264,6 +264,8 @@ let conflictFocusTrapCleanup = null;
 let conflictOpener = null;
 
 function showConflictDialog(filenames, onResolve) {
+    // A capture from a global shortcut may be running behind another app.
+    if (typeof revealWindowForBackgroundInput === 'function') revealWindowForBackgroundInput();
     const dialog = document.getElementById('conflict-dialog');
     const dialogContent = dialog.querySelector('div');
     const messageEl = document.getElementById('conflict-message');

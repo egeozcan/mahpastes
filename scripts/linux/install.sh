@@ -192,11 +192,15 @@ MimeType=text/plain;text/markdown;image/png;image/jpeg;image/gif;image/webp;appl
 StartupNotify=true
 StartupWMClass=$APP_NAME
 SingleMainWindow=true
-Actions=paste-clipboard;show;
+Actions=paste-clipboard;edit-clipboard;show;
 
 [Desktop Action paste-clipboard]
 Name=Save Clipboard as Clip
 Exec="$binary" --paste-clipboard
+
+[Desktop Action edit-clipboard]
+Name=Save Clipboard and Edit
+Exec="$binary" --edit-clipboard
 
 [Desktop Action show]
 Name=Show mahpastes

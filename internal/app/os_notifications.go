@@ -37,9 +37,16 @@ func (a *App) SetOSNotificationsEnabled(enabled bool) error {
 	return a.SetSetting(SettingOSNotifications, strconv.FormatBool(enabled))
 }
 
+// EventClipboardCaptured reports the result of a clipboard capture the
+// "save clipboard" global shortcut started while the window may be in the
+// background: {"ok": bool, "detail": what was saved, or why not}. The desktop
+// frontend reports it through GlobalShortcutService.ReportBackgroundCapture.
+const EventClipboardCaptured = "clipboard:captured"
+
 // ClassifyBackgroundEvent maps a frontend event to an OS notification:
 // imports (watch folders and REST uploads), watch import failures, clips
-// received from a followed share, plugin task results and plugin toasts.
+// received from a followed share, plugin task results, plugin toasts and
+// clipboard captures from a global shortcut.
 // Everything else returns ok=false. It runs on the emitting goroutine, so
 // name lookups are deferred to Notice.Label.
 func (a *App) ClassifyBackgroundEvent(name string, data ...any) (osnotify.Notice, bool) {
@@ -93,6 +100,13 @@ func (a *App) ClassifyBackgroundEvent(name string, data ...any) (osnotify.Notice
 			Label:  func() string { return a.pluginNameByID(pluginID) },
 			Format: format,
 		}, true
+	case EventClipboardCaptured:
+		m, _ := payload.(map[string]any)
+		detail, _ := m["detail"].(string)
+		if ok, _ := m["ok"].(bool); ok {
+			return osnotify.Notice{Key: "capture", Detail: detail, Format: formatCaptured}, true
+		}
+		return osnotify.Notice{Key: "capture-failed", Detail: detail, Format: formatCaptureFailed}, true
 	case "plugin:toast":
 		m, _ := payload.(map[string]string)
 		pluginID, _ := strconv.ParseInt(m["plugin_id"], 10, 64)
@@ -114,6 +128,26 @@ func formatImported(count int, _, detail string) (string, string) {
 		return "Clip imported", "Imported " + detail
 	}
 	return "Clips imported", fmt.Sprintf("Imported %d clips", count)
+}
+
+func formatCaptured(count int, _, detail string) (string, string) {
+	if count > 1 {
+		return "Clipboard saved", fmt.Sprintf("Saved %d clips", count)
+	}
+	if detail == "" {
+		return "Clipboard saved", "Saved a new clip"
+	}
+	return "Clipboard saved", detail
+}
+
+func formatCaptureFailed(count int, _, detail string) (string, string) {
+	if detail == "" {
+		detail = "The clipboard could not be saved"
+	}
+	if count > 1 {
+		return "Clipboard not saved", fmt.Sprintf("%d captures failed. Latest: %s", count, detail)
+	}
+	return "Clipboard not saved", detail
 }
 
 func formatImportFailed(count int, _, detail string) (string, string) {

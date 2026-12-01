@@ -55,7 +55,7 @@ func TestUploadFilesAndUpdateClipDataPromoteMarkdown(t *testing.T) {
 	defer cleanup()
 
 	encoded := base64.StdEncoding.EncodeToString([]byte("# Heading"))
-	if err := app.UploadFiles([]FileData{{
+	if _, err := app.UploadFiles([]FileData{{
 		Name:        "bulk.MD",
 		ContentType: "application/octet-stream",
 		Data:        encoded,

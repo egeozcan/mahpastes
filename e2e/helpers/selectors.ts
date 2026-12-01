@@ -588,6 +588,19 @@ export const selectors = {
     osNotificationsTest: '[data-testid="os-notifications-test"]',
   },
 
+  // Settings - Global Shortcuts (system-wide capture shortcuts)
+  globalShortcuts: {
+    section: '[data-testid="global-shortcuts-settings"]',
+    list: '[data-testid="global-shortcuts-list"]',
+    note: '[data-testid="global-shortcuts-note"]',
+    unsupported: '[data-testid="global-shortcuts-unsupported"]',
+    row: (id: string) => `[data-testid="global-shortcut-row-${id}"]`,
+    badge: (id: string) => `[data-testid="global-shortcut-badge-${id}"]`,
+    reset: (id: string) => `[data-testid="global-shortcut-reset-${id}"]`,
+    clear: (id: string) => `[data-testid="global-shortcut-clear-${id}"]`,
+    error: (id: string) => `[data-testid="global-shortcut-error-${id}"]`,
+  },
+
   // Settings - update interval
   settingsUpdateInterval: {
     select: '[data-testid="update-interval-select"]',

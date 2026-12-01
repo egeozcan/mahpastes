@@ -17,7 +17,7 @@ func TestUploadFilesReportsFilesItCouldNotStore(t *testing.T) {
 	good := func(name string) FileData {
 		return FileData{Name: name, ContentType: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte("body of " + name))}
 	}
-	err := app.UploadFiles([]FileData{
+	ids, err := app.UploadFiles([]FileData{
 		good("a.txt"),
 		{Name: "broken.bin", ContentType: "application/octet-stream", Data: "%%% not base64 %%%"},
 		good("b.txt"),
@@ -40,8 +40,20 @@ func TestUploadFilesReportsFilesItCouldNotStore(t *testing.T) {
 		t.Fatalf("stored good files = %d (err %v), want 2", n, err)
 	}
 
+	// The stored clips' ids come back in order, error or not.
+	if len(ids) != 2 {
+		t.Fatalf("ids = %v, want the two stored clips", ids)
+	}
+	for i, name := range []string{"a.txt", "b.txt"} {
+		var got string
+		if err := app.db.QueryRow("SELECT filename FROM clips WHERE id = ?", ids[i]).Scan(&got); err != nil || got != name {
+			t.Fatalf("ids[%d] = %d names %q (err %v), want %s", i, ids[i], got, err, name)
+		}
+	}
+
 	// A batch with nothing wrong still returns nil.
-	if err := app.UploadFiles([]FileData{good("c.txt")}, 0, 0); err != nil {
-		t.Fatalf("clean batch: %v", err)
+	ids, err = app.UploadFiles([]FileData{good("c.txt")}, 0, 0)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("clean batch: ids %v, err %v", ids, err)
 	}
 }

@@ -257,7 +257,7 @@ func TestPluginAutoTagKeepsFolderUploadInItsFolder(t *testing.T) {
 	defer pm.Shutdown()
 
 	folder := mustCreateTag(t, app, "screenshot/2024") // also creates "screenshot"
-	err := app.UploadFiles([]FileData{{
+	_, err := app.UploadFiles([]FileData{{
 		Name:        "Screenshot 1.png",
 		ContentType: "image/png",
 		Data:        base64.StdEncoding.EncodeToString([]byte("not really a png")),
