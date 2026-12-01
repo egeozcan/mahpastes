@@ -17,6 +17,7 @@ import (
 	"go-clipboard/internal/bridgeiface"
 	"go-clipboard/internal/buildinfo"
 	"go-clipboard/internal/desktopprefs"
+	"go-clipboard/internal/globalshortcut"
 	"go-clipboard/internal/logfile"
 	"go-clipboard/internal/openrequest"
 	"go-clipboard/internal/osnotify"
@@ -77,7 +78,8 @@ func main() {
 	// --hidden: started by the launch at login entry, which asks for no window.
 	wantHidden := !selfTestWorker && !generatingBindings && openrequest.WantsStartHidden(os.Args[1:])
 	// Wails dev and bindings builds parse os.Args and reject a flag they do not
-	// know, so the app's own flags (--paste-clipboard, --hidden) go before
+	// know, so the app's own flags (--paste-clipboard, --edit-clipboard,
+	// --hidden) go before
 	// wails.Run.
 	os.Args = openrequest.StripOwnFlags(os.Args)
 
@@ -176,6 +178,7 @@ func main() {
 	fileProviderService := &FileProviderService{onMount: core.SetProjectionMount}
 	notificationService := NewNotificationService(core)
 	appInfoService := NewAppInfoService(core)
+	globalShortcutService := NewGlobalShortcutService(dataDir, desktopApp.submitOpenRequest)
 	menuEvents := &menuEmitter{}
 
 	core.SetClipboardService(clipboardService)
@@ -195,6 +198,7 @@ func main() {
 		fileProviderService,
 		notificationService,
 		appInfoService,
+		globalShortcutService,
 	}
 	if selfTest != nil {
 		// Presence of this binding is how the frontend detects self-test mode.
@@ -334,6 +338,18 @@ func main() {
 			if !headless && !generatingBindings {
 				appInfoService.start(ctx, bridge)
 			}
+			if !generatingBindings && !selfTestWorker {
+				globalShortcutService.setEmitter(coreBridge.Emit)
+				// Headless runs (e2e starts several instances at once) must not
+				// grab keys system-wide; they get a registrar that accepts every
+				// combination and never fires, so the settings still work.
+				var reg globalshortcut.Registrar = globalshortcut.NoopRegistrar{}
+				var regErr error
+				if !headless {
+					reg, regErr = globalshortcut.NewSystemRegistrar()
+				}
+				go globalShortcutService.start(reg, regErr)
+			}
 		},
 		OnDomReady: func(ctx context.Context) {
 			desktopApp.domReady(ctx)
@@ -364,6 +380,7 @@ func main() {
 				instanceServer.Close()
 			}
 			appInfoService.stop()
+			globalShortcutService.stop()
 			notificationService.stop()
 			fileProviderService.stop()
 			core.Shutdown(ctx)

@@ -40,11 +40,19 @@ type Request struct {
 	// PasteClipboardFlag on the command line (a desktop action bound to a
 	// global shortcut), never from a URL: links must not change anything.
 	PasteClipboard bool `json:"paste_clipboard,omitempty"`
+	// EditClipboard also opens the saved clip in the editor. It implies
+	// PasteClipboard, and comes from EditClipboardFlag or the "save and
+	// edit" global shortcut, never from a URL.
+	EditClipboard bool `json:"edit_clipboard,omitempty"`
 }
 
 // PasteClipboardFlag is the command-line flag that sets
 // Request.PasteClipboard.
 const PasteClipboardFlag = "--paste-clipboard"
+
+// EditClipboardFlag is the command-line flag that sets Request.EditClipboard
+// (and PasteClipboard): save the clipboard as a clip and open it for editing.
+const EditClipboardFlag = "--edit-clipboard"
 
 // StartHiddenFlag starts the app without showing its window (the launch at
 // login entry passes it). A launch with it never activates a running window:
@@ -61,8 +69,9 @@ func (r Request) Empty() bool {
 // activates the window:
 //
 //   - Arguments that start with "-" are flags, never paths: Wails dev builds
-//     take flags, and older macOS passes -psn_<serial>. PasteClipboardFlag
-//     and StartHiddenFlag (which clears Activate) are the flags that mean
+//     take flags, and older macOS passes -psn_<serial>. PasteClipboardFlag,
+//     EditClipboardFlag and StartHiddenFlag (which clears Activate) are the
+//     flags that mean
 //     something here. A lone "--" ends flag skipping, so a file whose name
 //     starts with "-" can still be passed after it.
 //   - mahpastes: URLs are kept as URLs.
@@ -103,6 +112,11 @@ func FromArgs(args []string, cwd string) Request {
 				req.PasteClipboard = true
 				continue
 			}
+			if arg == EditClipboardFlag {
+				req.PasteClipboard = true
+				req.EditClipboard = true
+				continue
+			}
 			if arg == StartHiddenFlag {
 				req.Activate = false
 				continue
@@ -135,6 +149,7 @@ func FromArgs(args []string, cwd string) Request {
 	if len(req.URLs) > 0 {
 		req.Files = nil
 		req.PasteClipboard = false
+		req.EditClipboard = false
 		req.Activate = true
 	}
 	return req
@@ -169,7 +184,7 @@ func StripOwnFlags(args []string) []string {
 		if arg == "--" {
 			return append(out, args[i:]...)
 		}
-		if i > 0 && (arg == PasteClipboardFlag || arg == StartHiddenFlag) {
+		if i > 0 && (arg == PasteClipboardFlag || arg == EditClipboardFlag || arg == StartHiddenFlag) {
 			continue
 		}
 		out = append(out, arg)

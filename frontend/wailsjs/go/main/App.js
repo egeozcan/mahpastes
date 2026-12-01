@@ -398,6 +398,10 @@ export function ShowRestoreBackupDialog() {
   return window['go']['main']['App']['ShowRestoreBackupDialog']();
 }
 
+export function ShowWindow() {
+  return window['go']['main']['App']['ShowWindow']();
+}
+
 export function StartImportSession(arg1, arg2) {
   return window['go']['main']['App']['StartImportSession'](arg1, arg2);
 }

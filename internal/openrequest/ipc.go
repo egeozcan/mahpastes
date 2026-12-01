@@ -246,7 +246,7 @@ func sanitize(in Request) (Request, error) {
 	if len(in.Files)+len(in.URLs) > maxRequestItems {
 		return Request{}, fmt.Errorf("too many items: %d (max %d)", len(in.Files)+len(in.URLs), maxRequestItems)
 	}
-	out := Request{Activate: in.Activate, PasteClipboard: in.PasteClipboard}
+	out := Request{Activate: in.Activate, PasteClipboard: in.PasteClipboard || in.EditClipboard, EditClipboard: in.EditClipboard}
 	for _, f := range in.Files {
 		if f == "" || !filepath.IsAbs(f) {
 			continue

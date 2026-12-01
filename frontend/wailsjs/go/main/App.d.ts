@@ -203,6 +203,8 @@ export function ShowCreateBackupDialog():Promise<string>;
 
 export function ShowRestoreBackupDialog():Promise<main.RestoreSelection>;
 
+export function ShowWindow():Promise<void>;
+
 export function StartImportSession(arg1:string,arg2:boolean):Promise<app.ImportScanResult>;
 
 export function SupportsNativeOpenWith():Promise<boolean>;
@@ -223,6 +225,6 @@ export function UpdateWatchedFolderPartial(arg1:number,arg2:Record<string, json.
 
 export function UploadFileAndGetID(arg1:app.FileData):Promise<number>;
 
-export function UploadFiles(arg1:Array<app.FileData>,arg2:number,arg3:number):Promise<void>;
+export function UploadFiles(arg1:Array<app.FileData>,arg2:number,arg3:number):Promise<Array<number>>;
 
 export function WindowHidden():Promise<void>;

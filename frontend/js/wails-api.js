@@ -960,7 +960,15 @@ function showExistingClip(clipID) {
 // `unreadable` names files of the same batch that could not be read: they are
 // reported in this upload's summary (a toast of their own would be replaced
 // by it).
+//
+// Resolves to what happened, for callers that go on with the clip (a capture
+// to edit): { created, already, overwritten, cancelled, error }. `created`
+// holds the new clips' ids when every file was stored (a partial failure
+// carries none: the binding drops them with the error), `already` the
+// {clipID, name} of files skipped as identical to a clip in the library,
+// `overwritten` the ids replaced in place.
 async function upload(files, { unreadable = [] } = {}) {
+    const outcome = { created: [], already: [], overwritten: [], cancelled: false, error: '' };
     try {
         const minutes = typeof getUploadExpirationMinutes === 'function' ? getUploadExpirationMinutes() : 0;
         let autoTagID = 0;
@@ -971,13 +979,16 @@ async function upload(files, { unreadable = [] } = {}) {
         const result = await checkAndResolveConflicts(files, autoTagID);
         if (!result) { // user cancelled
             if (typeof unreadableNote === 'function' && unreadable.length > 0) showToast(unreadableNote(unreadable), 'error');
-            return;
+            outcome.cancelled = true;
+            return outcome;
         }
+        outcome.already = result.already || [];
 
         // Overwrite existing clips
         for (const { clipID, fileData } of result.toOverwrite) {
             await window.go.main.App.UpdateClipData(clipID, fileData.content_type, fileData.data, fileData.name);
             invalidateClipMedia(clipID);
+            outcome.overwritten.push(clipID);
         }
 
         // Upload new files
@@ -991,7 +1002,8 @@ async function upload(files, { unreadable = [] } = {}) {
                 setUploadStatus(result.toUpload.length === 1 ? 'Uploading…' : `Uploading ${result.toUpload.length} files…`);
             }
             try {
-                await window.go.main.App.UploadFiles(result.toUpload, minutes, autoTagID);
+                const ids = await window.go.main.App.UploadFiles(result.toUpload, minutes, autoTagID);
+                if (Array.isArray(ids)) outcome.created = ids.map(Number);
             } catch (error) {
                 // "N of M files could not be stored: …": the backend stored
                 // the rest. Anything else is a failure of the whole call.
@@ -999,6 +1011,7 @@ async function upload(files, { unreadable = [] } = {}) {
                 if (refused === null) throw error;
                 storeFailed = refused;
                 storeError = errText(error);
+                outcome.error = storeError;
             }
         }
         // Content that already exists elsewhere in the library raises a
@@ -1062,9 +1075,12 @@ async function upload(files, { unreadable = [] } = {}) {
                 if (gen === _clipLoadGen && !galleryLoadFailed() && storeFailed === 0) offerToShowUploaded(result.toUpload, summary, unreadableText ? 'error' : 'info');
             }).catch(console.error);
         }
+        return outcome;
     } catch (error) {
         console.error('Error uploading:', error);
         showToast('Upload failed: ' + errText(error), 'error');
+        outcome.error = errText(error);
+        return outcome;
     } finally {
         if (typeof clearUploadStatus === 'function') clearUploadStatus();
     }

@@ -273,7 +273,7 @@ func TestUploadFilesIntoSharedTagPublishesOnce(t *testing.T) {
 		ContentType: "text/plain",
 		Data:        base64.StdEncoding.EncodeToString([]byte("uploaded body")),
 	}
-	if err := app.UploadFiles([]FileData{file}, 0, sharedTag); err != nil {
+	if _, err := app.UploadFiles([]FileData{file}, 0, sharedTag); err != nil {
 		t.Fatalf("UploadFiles: %v", err)
 	}
 	app.shareHookWG.Wait()

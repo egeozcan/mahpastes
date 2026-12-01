@@ -139,6 +139,8 @@ let pathPasteOpener = null;
  * @returns {Promise<'file'|'text'|null>} null when the user cancels
  */
 function showPathPasteDialog(probes) {
+    // A capture from a global shortcut may be running behind another app.
+    if (typeof revealWindowForBackgroundInput === 'function') revealWindowForBackgroundInput();
     const dialog = document.getElementById('path-paste-dialog');
     const dialogContent = dialog.querySelector('div');
     const messageEl = document.getElementById('path-paste-message');

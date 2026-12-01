@@ -4,7 +4,8 @@
 // They come from the command line of this launch, from a second launch that
 // handed its arguments to the running window instead of starting another one
 // (Send To, a drop onto the exe or launcher icon, a file manager's Open With,
-// a mahpastes:// link, the "Save clipboard as clip" desktop action), and on
+// a mahpastes:// link, the "Save clipboard as clip" desktop action), from the
+// global shortcuts (internal/globalshortcut), and on
 // macOS from Finder "Open With", a drop on the Dock icon or a link. The backend
 // queues them (open_request.go) and emits `app:open-request` when there is
 // something to take; this file takes the queue and handles it. Pulling rather
@@ -84,10 +85,11 @@ async function drainOpenRequests() {
 }
 
 // Handles one batch: { files, file_sizes, skipped, too_large, links,
-// unsupported_links, paste_clipboard }. Files were already checked by the
-// backend (existing, readable regular files outside the app's temp dir, small
-// enough to store); they import through the same path as a pasted file path,
-// so duplicate detection, the upload expiry and folder auto-tagging all apply.
+// unsupported_links, paste_clipboard, edit_clipboard }. Files were already
+// checked by the backend (existing, readable regular files outside the app's
+// temp dir, small enough to store); they import through the same path as a
+// pasted file path, so duplicate detection, the upload expiry and folder
+// auto-tagging all apply.
 async function handleOpenRequests(batch) {
     if (!batch) return;
     const files = batch.files || [];
@@ -96,7 +98,7 @@ async function handleOpenRequests(batch) {
     const links = batch.links || [];
     const unsupported = batch.unsupported_links || [];
 
-    if (files.length > 0 || batch.paste_clipboard) {
+    if (files.length > 0 || batch.paste_clipboard || batch.edit_clipboard) {
         // New clips land in the active list; showing the archive would hide them.
         // Only from the gallery: with the lightbox or an editor open over the
         // archive, the upload's toast says where the clip went instead.
@@ -107,8 +109,8 @@ async function handleOpenRequests(batch) {
         await uploadFilesFromPaths(paths);
     }
 
-    if (batch.paste_clipboard) {
-        await pasteSystemClipboard();
+    if (batch.paste_clipboard || batch.edit_clipboard) {
+        await captureClipboard({ edit: !!batch.edit_clipboard });
     }
 
     // One toast for both kinds: a second toast would replace the first.
@@ -142,24 +144,80 @@ async function handleOpenRequests(batch) {
     }
 }
 
+// Set while a capture that may run behind another application (the "save
+// clipboard" global shortcut, --paste-clipboard) is in progress.
+let backgroundCaptures = 0;
+
+// Brings the window forward when a background capture needs an answer: which
+// of a pasted path or its file to keep, or what to do about a name conflict.
+// The dialogs call it; outside a background capture it does nothing.
+function revealWindowForBackgroundInput() {
+    if (backgroundCaptures === 0 || document.hasFocus()) return;
+    const app = window.go && window.go.main && window.go.main.App;
+    if (app && typeof app.ShowWindow === 'function') {
+        app.ShowWindow().catch(error => console.error('Failed to show the window:', error));
+    }
+}
+
+// Saves the system clipboard as a clip. With edit (--edit-clipboard, the
+// "save and edit" global shortcut) the clip is then opened in the editor; the
+// backend has already brought the window forward. Without it the window may
+// be in the background, so the outcome is also reported to the backend,
+// which turns it into a system notification when those are on.
+async function captureClipboard({ edit = false } = {}) {
+    if (!edit) backgroundCaptures++;
+    let captured;
+    try {
+        captured = await pasteSystemClipboard();
+    } finally {
+        if (!edit) backgroundCaptures--;
+    }
+    if (edit) {
+        if (captured.clipId) await openCapturedClipForEditing(captured.clipId);
+        return captured;
+    }
+    if (captured.report) reportBackgroundCapture(captured.report.ok, captured.report.detail);
+    return captured;
+}
+
+function reportBackgroundCapture(ok, detail) {
+    const service = window.go && window.go.main && window.go.main.GlobalShortcutService;
+    if (!service || typeof service.ReportBackgroundCapture !== 'function') return;
+    service.ReportBackgroundCapture(ok, detail).catch(error => console.error('Failed to report a capture:', error));
+}
+
+// How much of a captured text a notification quotes.
+const CAPTURE_SNIPPET_CHARS = 60;
+
+function captureSnippet(text) {
+    const line = String(text || '').trim().split(/\r?\n/)[0].trim();
+    const chars = Array.from(line);
+    return chars.length > CAPTURE_SNIPPET_CHARS ? chars.slice(0, CAPTURE_SNIPPET_CHARS - 1).join('') + '…' : line;
+}
+
 // Saves what is on the system clipboard as a clip, as if it had been pasted
-// into the window: the "Save clipboard as clip" desktop action
-// (--paste-clipboard). An image wins over text, matching a paste; text goes
+// into the window. An image wins over text, matching a paste; text goes
 // through handleText, so a copied file path still offers to import the file.
+//
+// Resolves to { clipId, report }: clipId is the one clip the clipboard became
+// (new, overwritten, or already in the library) or 0, and report the
+// {ok, detail} a background capture tells the user, null when the user
+// cancelled a dialog and nothing needs saying.
 async function pasteSystemClipboard() {
     const app = window.go.main.App;
+    let image = null;
     try {
-        const image = await app.GetClipboardImage();
-        if (image && image.data) {
-            const binary = atob(image.data);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            const type = image.content_type || 'image/png';
-            await handlePastedFiles([new File([bytes], 'image.png', { type })]);
-            return;
-        }
+        image = await app.GetClipboardImage();
     } catch (_) {
         // No image on the clipboard; try text.
+    }
+    if (image && image.data) {
+        const binary = atob(image.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const type = image.content_type || 'image/png';
+        const outcome = await handlePastedFiles([new File([bytes], 'image.png', { type })]);
+        return capturedFrom(outcome, 'Saved the copied image.');
     }
     let text = '';
     try {
@@ -168,10 +226,59 @@ async function pasteSystemClipboard() {
         console.error('Failed to read the clipboard:', error);
     }
     if (text) {
-        await handleText(text);
+        const outcome = await handleText(text);
+        const snippet = captureSnippet(text);
+        return capturedFrom(outcome, snippet ? `Saved "${snippet}".` : 'Saved the copied text.');
+    }
+    const empty = 'The clipboard is empty or holds nothing mahpastes can save.';
+    showToast(empty, 'error');
+    return { clipId: 0, report: { ok: false, detail: empty } };
+}
+
+// Reads upload()'s outcome for a clipboard capture.
+function capturedFrom(outcome, savedText) {
+    if (!outcome || outcome.cancelled) return { clipId: 0, report: null };
+    if (outcome.error) return { clipId: 0, report: { ok: false, detail: outcome.error } };
+    const ids = [...outcome.created, ...outcome.overwritten, ...outcome.already.map(a => a.clipID)];
+    if (ids.length === 0) return { clipId: 0, report: null };
+    if (outcome.created.length + outcome.overwritten.length === 0) {
+        return { clipId: ids.length === 1 ? ids[0] : 0, report: { ok: true, detail: 'Already in your library.' } };
+    }
+    // A copied path that became several files: none of them is "the" clip.
+    if (ids.length > 1) return { clipId: 0, report: { ok: true, detail: `Saved ${countOf(ids.length, 'clip')}.` } };
+    return { clipId: ids[0], report: { ok: true, detail: savedText } };
+}
+
+// Opens a clip the clipboard just became: images and text in the editor,
+// anything else (a file imported from a copied path) as a link would show it.
+async function openCapturedClipForEditing(id) {
+    let clip = null;
+    try {
+        clip = await window.go.main.App.GetClipPreview(id);
+    } catch (_) {
+        clip = null;
+    }
+    if (!clip) return;
+    if (!isImageType(clip.content_type || '') && !isTextCandidate(clip.filename || '', clip.content_type || '')) {
+        await openClipFromLink(id);
         return;
     }
-    showToast('The clipboard is empty or holds nothing mahpastes can save.', 'error');
+    const show = async () => {
+        window.LightboxController.close();
+        if (editorClipId) closeEditor({ force: true, discardDraft: true });
+        await openEditor(id, { initialMode: 'edit' });
+    };
+    if (hasUnsavedEditorChanges()) {
+        showConfirmDialog(
+            'Discard unsaved changes?',
+            'Editing the saved clipboard will discard your unsaved changes.',
+            show,
+            null,
+            { variant: 'danger', confirmLabel: 'Edit Clipboard' }
+        );
+        return;
+    }
+    await show();
 }
 
 // Shows the clip a mahpastes://clip/<id> link names. Links only navigate:
@@ -262,4 +369,5 @@ Object.assign(window.__testHelpers || (window.__testHelpers = {}), {
     openRequestBatches: (files, sizes) => openRequestBatches(files, sizes),
     openClipFromLink: (id) => openClipFromLink(id),
     drainOpenRequests: () => drainOpenRequests(),
+    captureClipboard: (options) => captureClipboard(options),
 });

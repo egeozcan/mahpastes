@@ -1016,18 +1016,19 @@ function handlePastedFiles(files) {
     return enqueuePaste(() => processPastedFiles(files));
 }
 
+// Resolves to upload()'s outcome, or null when nothing was uploaded.
 async function processPastedFiles(files) {
-    if (files.length === 0) return;
+    if (files.length === 0) return null;
 
     const { read, unreadable } = await readFilesForUpload(files, async (fileData) => {
         fileData.name = await pastedImageName(fileData);
     });
     if (read.length === 0) {
         showToast(unreadableNote(unreadable), 'error');
-        return;
+        return null;
     }
 
-    await upload(read, { unreadable });
+    return upload(read, { unreadable });
 }
 
 // --- Directory Traversal Helpers ---
@@ -1457,6 +1458,8 @@ async function handleFolderDrop(folderFiles, looseFiles, dirPaths) {
     await loadClips();
 }
 
+// Resolves to upload()'s outcome (see wails-api.js), or null when nothing was
+// uploaded.
 async function handleText(text) {
     // A pasted path is ambiguous — the text itself, or the file it names. Ask
     // (or apply the standing preference from Settings), but only when the path
@@ -1470,10 +1473,9 @@ async function handleText(text) {
         const probes = await resolvePastedFilePaths(text);
         if (probes) {
             const choice = behavior === 'file' ? 'file' : await showPathPasteDialog(probes);
-            if (choice === null) return; // cancelled — nothing is added
+            if (choice === null) return null; // cancelled — nothing is added
             if (choice === 'file') {
-                await uploadFilesFromPaths(probes.map(p => p.path));
-                return;
+                return uploadFilesFromPaths(probes.map(p => p.path));
             }
         }
     }
@@ -1516,6 +1518,7 @@ async function handleHtml(html) {
 
 // Reads each path off disk and uploads it as a clip, the same way a dropped
 // file would be — including duplicate detection and folder auto-tagging.
+// Resolves to upload()'s outcome, or null when no file could be read.
 //
 // Queued behind any in-flight paste: two fast Cmd+V of the same path would
 // otherwise both pass the duplicate check before either clip was committed, and
@@ -1537,9 +1540,9 @@ function uploadFilesFromPaths(paths) {
         }
         if (fileDataArray.length === 0) {
             if (unreadable.length > 0) showToast(unreadableNote(unreadable), 'error');
-            return;
+            return null;
         }
-        await upload(fileDataArray, { unreadable });
+        return upload(fileDataArray, { unreadable });
     });
 }
 

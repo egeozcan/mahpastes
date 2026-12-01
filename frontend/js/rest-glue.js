@@ -229,7 +229,8 @@
                 if (failed.length > 3) shown.push(`and ${failed.length - 3} more`);
                 throw new Error(`${failed.length} of ${list.length} files could not be stored: ${shown.join(', ')}`);
             }
-            return results.map((r) => r.value);
+            // The stored clips' ids, like the desktop binding.
+            return results.map((r) => r.value && r.value.id).filter((id) => id > 0);
         },
         UploadFileAndGetID: async (file) => {
             const clip = await uploadOne(file, 0);

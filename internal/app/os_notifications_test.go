@@ -106,6 +106,12 @@ func TestClassifyBackgroundEvent(t *testing.T) {
 			want{"task-failed:3", "Auto Tagger", "2 tasks failed. Latest: Upload: timeout"}},
 		{"toast", "plugin:toast", map[string]string{"message": "Saved &amp; tagged", "type": "info", "plugin_id": "3"}, 1,
 			want{"toast:3", "Auto Tagger", "Saved & tagged"}},
+		{"capture", EventClipboardCaptured, map[string]any{"ok": true, "detail": "Saved pasted_text_1.txt."}, 1,
+			want{"capture", "Clipboard saved", "Saved pasted_text_1.txt."}},
+		{"capture burst", EventClipboardCaptured, map[string]any{"ok": true, "detail": "x"}, 3,
+			want{"capture", "Clipboard saved", "Saved 3 clips"}},
+		{"capture failed", EventClipboardCaptured, map[string]any{"ok": false, "detail": "The clipboard is empty."}, 1,
+			want{"capture-failed", "Clipboard not saved", "The clipboard is empty."}},
 		{"toast without plugin", "plugin:toast", map[string]string{"message": "Cannot show result", "type": "error"}, 1,
 			want{"toast:0", "Plugin", "Cannot show result"}},
 	}
@@ -135,7 +141,7 @@ func TestClassifyBackgroundEvent(t *testing.T) {
 		}
 	}
 	// Malformed payloads must not panic.
-	for _, ev := range []string{"watch:import", "watch:error", "share:clip-received", "plugin:task:completed", "plugin:toast"} {
+	for _, ev := range []string{"watch:import", "watch:error", "share:clip-received", "plugin:task:completed", "plugin:toast", EventClipboardCaptured} {
 		app.ClassifyBackgroundEvent(ev)
 		app.ClassifyBackgroundEvent(ev, 42)
 	}

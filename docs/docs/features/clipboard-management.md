@@ -159,19 +159,44 @@ Explorer passes the selection on a single command line of about 32,000 character
 selection (thousands of files) is cut short. Use [watch folders](./watch-folders.md) or the import wizard
 for those.
 
-### Save the Clipboard from a Global Shortcut (Linux)
+### Save the Clipboard from a Global Shortcut
 
-The Linux desktop entry has a **Save Clipboard as Clip** action. It saves whatever is on the clipboard
-as a new clip, exactly as pasting into the window would, even while mahpastes is in the background. Right-click
-the launcher to run it, or bind it to a key:
+Two system-wide shortcuts save whatever is on the clipboard while you work in another app:
+
+| Action | macOS | Windows and Linux |
+|--------|-------|-------------------|
+| Save clipboard as a clip | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">V</span> | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Alt</span> + <span className="keyboard-key">Shift</span> + <span className="keyboard-key">V</span> |
+| Save clipboard and edit it | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">E</span> | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Alt</span> + <span className="keyboard-key">Shift</span> + <span className="keyboard-key">E</span> |
+
+The clipboard is saved exactly as pasting into the window would save it: an image as an image,
+otherwise the text (a copied file path asks whether to import the file, and that brings the window
+forward to ask). Clips land in the folder you are viewing in folder mode, with the bottom bar's expiry.
+
+- **Save clipboard as a clip** leaves you where you are. Turn on
+  [System Notifications](./notifications.md) to be told when the clip is saved.
+- **Save clipboard and edit it** brings mahpastes forward and opens the new clip in the editor: the
+  image editor for an image, the text editor for text. If the same image is already in your library,
+  that clip opens instead of a copy.
+
+Change or remove them under **Settings → Global Shortcuts**: click a key badge, then press the new
+combination. A shortcut needs Ctrl, Alt or the Windows/Super key (Control or Command on macOS), and a
+letter, a digit, F1–F12 or Space. If another app already holds the combination, the setting says so and
+the previous one stays in use. They work while mahpastes is running; on Windows and Linux, turn on **Keep
+running when the window is closed** to keep them after closing the window. On macOS they need no
+Accessibility permission.
+
+#### Linux and Wayland
+
+On Linux the shortcuts are an X11 key grab. Wayland does not let apps register global shortcuts, so
+under Wayland the settings show how to bind them in your desktop instead. Both actions are also
+command-line flags, and the desktop entry (installed by `make install`) offers them as actions:
 
 - **KDE Plasma**: System Settings > Keyboard > Shortcuts > **Add New > Application...**, choose mahpastes,
-  then assign a key to **Save Clipboard as Clip**.
-- **GNOME and others**: add a custom shortcut whose command is the path of the installed binary with
-  `--paste-clipboard`, for example `~/.local/bin/mahpastes --paste-clipboard`.
+  then assign keys to **Save Clipboard as Clip** and **Save Clipboard and Edit**.
+- **GNOME and others**: add a custom shortcut whose command is the installed binary with
+  `--paste-clipboard` or `--edit-clipboard`, for example `~/.local/bin/mahpastes --paste-clipboard`.
 
-The window comes forward so you can see the result. An image on the clipboard is saved as an image;
-otherwise the text is saved (a copied file path asks whether to import the file, as a paste does).
+The same flags work on macOS and Windows, for example from a launcher or a script.
 
 :::note GNOME on Wayland
 mahpastes reads the clipboard through XWayland, which GNOME only updates while an X11 window has focus.

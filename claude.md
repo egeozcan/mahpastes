@@ -221,6 +221,8 @@ mahpastes/
 ├── window_geometry.go    # Save/restore window size, position, maximised (internal/windowstate, stored under "window" in desktop-prefs.json via internal/desktopprefs)
 ├── internal/logfile/     # Size-capped <dataDir>/logs/mahpastes.log (+ .1); also receives Go crash traces. Only the instance holding the lock rotates it
 ├── notification_service.go # System Notifications setting (NotificationService binding); wires internal/osnotify into main.go
+├── global_shortcut_service.go # System-wide "save clipboard" / "save and edit" shortcuts (GlobalShortcutService binding)
+├── internal/globalshortcut/ # Combo parsing, Manager (register/pause/debounce), per-platform Registrar (Carbon, RegisterHotKey, X11)
 ├── internal/osnotify/    # Native OS notifications for background events: coalescing, rate limits, focus gating, one worker goroutine for all backend calls
 ├── internal/app/os_notifications.go # os_notifications setting + ClassifyBackgroundEvent (which frontend events notify)
 ├── window_position_windows.go # Windows: absolute window placement via user32 (Wails' getter/setter disagree)
@@ -468,6 +470,7 @@ The app has a Lua-based plugin system that allows extending functionality.
 - `ServeService` in `serve_service.go` - Tag HTTP serving operations
 - `APIService` in `api_service.go` - REST API management (start/stop, API keys)
 - `NotificationService` in `notification_service.go` - System Notifications setting (status, enable, test)
+- `GlobalShortcutService` in `global_shortcut_service.go` - Global shortcuts (get/set, pause while recording, background capture report)
 
 Frontend accesses via `window.go.main.PluginService.*`, `window.go.main.ClipboardService.*`, `window.go.main.TransferService.*`, `window.go.main.ServeService.*`, `window.go.main.APIService.*`.
 
@@ -1252,6 +1255,16 @@ One desktop process per data directory. `main.go` takes the flock (`internal/app
 - OS registration: macOS `build/darwin/Info.plist` (+ `Info.dev.plist` for `wails dev`; both committed Wails templates, `TestInfo*` in `info_plist_test.go` renders and checks them) declares bundle ID `io.github.egeozcan.mahpastes` (must match `FP_BUNDLE_ID` in `scripts/macos/build-file-provider.sh`), a catch-all `CFBundleDocumentTypes` with `LSHandlerRank Alternate`, the `mahpastes` URL scheme and the privacy usage strings. Linux: the desktop entry in `scripts/linux/install.sh` (`Exec=... %U`, short `MimeType` list + `x-scheme-handler/mahpastes`, `Save Clipboard as Clip` action). Windows: nothing is registered by the zip; Send To is a manual shortcut (docs), the installer belongs to the release work.
 - Versions: `wails.json` `info.productVersion` feeds Info.plist and the Windows version resource; `internal/buildinfo` (`Version`, `Commit`) is stamped via `-ldflags` from `scripts/version.sh --ldflags` (Makefile, build-file-provider.sh, CI). CI runs `scripts/version.sh --stamp` to write the tag into `wails.json` first; local builds (`make build`, `make install`) use the checked-in value, so bump it in the commit that gets tagged — `TestProductVersionNotBehindLatestTag` fails once it is behind the newest reachable `v*` tag.
 - Raising: `Bridge.ShowWindow` (WindowShow, plus WindowUnminimise except on Windows where it would un-maximise). The second process calls `AllowSetForegroundWindow(holderPID)` on Windows first. On Wayland a raise may only produce an attention hint.
+
+## Global Shortcuts (`global_shortcut_service.go`, `internal/globalshortcut`)
+
+Two system-wide actions: **save clipboard** (`capture`, default ⌃⌘V / Ctrl+Alt+Shift+V) and **save and edit** (`capture_edit`, ⌃⌘E / Ctrl+Alt+Shift+E). A press is just another open request: `capture` submits `Request{PasteClipboard}` (no `Activate`: the window stays where it is), `capture_edit` `Request{PasteClipboard, EditClipboard, Activate}` — the same requests `--paste-clipboard` / `--edit-clipboard` make, so the frontend path (`captureClipboard` in `open-requests.js`) is shared with the Linux desktop actions.
+
+- **Storage**: `desktop-prefs.json` key `global_shortcuts` (`{action: combo}`; `""` = removed, missing = default), so never in a backup or over REST. Combos are text, `ctrl+alt+shift+super+<a-z|0-9|f1-f12|space>`; `super` is ⌘/Win/Super. A change is saved only once it registered — on failure the working shortcut stays (`Manager.Set`).
+- **Registrars**: macOS uses Carbon `RegisterEventHotKey` in `registrar_darwin.m` (no Accessibility permission, unlike `golang.design/x/hotkey`'s CGEventTap, which is why that library is *not* used on macOS; calls hop to the main thread with `dispatch_sync`, so never register while holding a lock the main thread takes). Letters map through the current ASCII-capable layout (`UCKeyTranslate`), so "z" is the key labelled Z on QWERTZ. Windows and X11 use the library (`registrar_hotkeylib.go`); its X11 `Key0` constant is wrong, so keysyms are computed (`x11Keysym`). Wayland is reported unsupported and the settings point at the flags. Windows repeats `WM_HOTKEY` while held: `Manager.press` debounces (`pressDebounce`).
+- **Headless runs get `NoopRegistrar`**: e2e starts several instances at once and must not grab keys system-wide. e2e therefore cannot press a shortcut; it drives `__testHelpers.handleOpenRequests({paste_clipboard, edit_clipboard})` and the settings UI, and Go tests cover press → request.
+- **Recording**: a registered combination reaches the app as a hot key, never as a keydown, so the settings call `PauseForRecording(true)` while a badge records (auto-resumes after a minute) and `SetGlobalShortcut` resumes first.
+- **Background capture**: `capture` may run with the window hidden. `revealWindowForBackgroundInput` (called by `showPathPasteDialog` / `showConflictDialog`) asks `App.ShowWindow` to bring the window up when a dialog needs an answer, and the result goes to `GlobalShortcutService.ReportBackgroundCapture` → `clipboard:captured` → `ClassifyBackgroundEvent`, i.e. a system notification when those are on and the window is unfocused. `upload()` resolves to `{created, already, overwritten, cancelled, error}` (`App.UploadFiles` returns the new ids) so `capture_edit` can open the clip it made, or the identical one already in the library.
 
 ## App Lifetime (`desktop_lifecycle.go`)
 

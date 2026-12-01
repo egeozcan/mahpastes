@@ -109,7 +109,7 @@ type desktopCore interface {
 	UpdateWatchedFolder(id int64, config coreapp.WatchedFolderConfig) error
 	UpdateWatchedFolderPartial(id int64, fields map[string]json.RawMessage) error
 	UploadFileAndGetID(file coreapp.FileData) (int64, error)
-	UploadFiles(files []coreapp.FileData, expirationMinutes int, autoTagID int64) error
+	UploadFiles(files []coreapp.FileData, expirationMinutes int, autoTagID int64) ([]int64, error)
 }
 
 // App exposes the stable Wails-bound desktop API and delegates shared behavior

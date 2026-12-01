@@ -1986,10 +1986,13 @@ func expiryTimestamp(minutes int) *string {
 // so a file the database refused (disk full, a blob over SQLite's row limit,
 // a restore racing the insert) was announced as saved. The error returned
 // after the loop is an *UploadFilesError naming each file that was not stored;
-// every other file of the batch was.
-func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int64) error {
+// every other file of the batch was. The ids of the stored clips are returned
+// in the order of files, with or without an error (Wails drops the value of a
+// call that fails, so a frontend caller only sees them on full success).
+func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int64) ([]int64, error) {
 	expiresAt := expiryTimestamp(expirationMinutes)
 	var failed []UploadFailure
+	created := make([]int64, 0, len(files))
 	fail := func(name string, reason error) {
 		if name == "" {
 			name = "unnamed clip"
@@ -2055,6 +2058,8 @@ func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int
 			})
 		}
 
+		created = append(created, clipID)
+
 		var dupCount int
 		a.db.QueryRow("SELECT COUNT(*) FROM clips WHERE content_hash = ? AND id != ?", contentHash, clipID).Scan(&dupCount)
 		if dupCount > 0 {
@@ -2072,9 +2077,9 @@ func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int
 	}
 
 	if len(failed) > 0 {
-		return &UploadFilesError{Total: len(files), Failed: failed}
+		return created, &UploadFilesError{Total: len(files), Failed: failed}
 	}
-	return nil
+	return created, nil
 }
 
 // UploadFailure is one file of an UploadFiles batch that was not stored.

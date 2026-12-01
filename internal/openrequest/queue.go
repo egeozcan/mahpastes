@@ -135,9 +135,12 @@ func (q *Queue) submit(r Request, keepActivation bool) {
 		q.pending.URLs = append(q.pending.URLs, u)
 	}
 	// Repeated paste requests before a drain collapse into one paste: the
-	// clipboard has one content.
-	if r.PasteClipboard {
+	// clipboard has one content. Asking to edit it as well wins.
+	if r.PasteClipboard || r.EditClipboard {
 		q.pending.PasteClipboard = true
+	}
+	if r.EditClipboard {
+		q.pending.EditClipboard = true
 	}
 	if !q.pending.Empty() {
 		q.scheduleLocked()
@@ -162,7 +165,7 @@ func (q *Queue) submit(r Request, keepActivation bool) {
 func (q *Queue) Take() Request {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	out := Request{Files: q.pending.Files, URLs: q.pending.URLs, PasteClipboard: q.pending.PasteClipboard}
+	out := Request{Files: q.pending.Files, URLs: q.pending.URLs, PasteClipboard: q.pending.PasteClipboard, EditClipboard: q.pending.EditClipboard}
 	q.pending = Request{}
 	q.seen = map[string]bool{}
 	if q.timer != nil {
