@@ -301,6 +301,25 @@ With the desktop app running, press **Control+Command+P** on macOS or **Ctrl+Alt
 
 **Direct paste.** On macOS, enable mahpastes in **System Settings → Privacy & Security → Accessibility** for direct paste. The two save shortcuts and copying need no such permission. The floating panel leaves the main window alone. On Windows the picker opens over the gallery and returns to the previous window. If the destination cannot be verified or refuses the paste shortcut, use the normal paste command there. On Linux the picker copies only. Wayland also requires opening the picker from Settings.
 
+### Paste As
+
+Choose a format for one use. The desktop app puts the result on the clipboard and leaves the saved clips untouched. The next ordinary paste behaves as before.
+
+- **Quick Paste** — Highlight a result and press **Command/Ctrl+Enter**, or hover over a row and click **Paste As…**. Check the destination above the formats. Use ↑ and ↓ and press **Enter**, or click a format. **Shift+Enter** or **Copy** beside a format copies without pasting. **Esc** returns to the same search and result. The picker says **Copy As…** in copy-only sessions, including Settings and Linux. The same destination and clipboard checks apply as for ordinary Quick Paste.
+- **Gallery** — Open **Copy → Copy As…** on a card or in the lightbox. For several clips, select them in the order you want, then right-click a selected card and choose **Copy As…**. **Shift+C** acts on a focused card first, otherwise on the selection. Paste the result in the destination app yourself.
+
+| Source | Available formats |
+| --- | --- |
+| Saved rich text (HTML) | Plain text, Markdown or HTML source as text. Markdown keeps common headings, emphasis, links, lists and code. Complex layouts and styles may be lost. For formatted pasting on macOS, use **Copy → Rich Text**. |
+| Valid JSON, including JSON in a text clip | Pretty JSON with two-space indentation, minified JSON or the original text quoted as a JSON string. Formatting retains number spelling, key order and duplicate keys. |
+| One HTTP or HTTPS URL | Clean URL removes `utm_*`, `gclid`, `fbclid` and `msclkid` while keeping the other parameters and fragment. Markdown link uses the hostname and original URL. Domain returns the hostname without the port. |
+| Supported image | Original image, PNG resized to fit 512 or 1280 pixels on the longest side without enlargement, JPEG with a white background, or Base64 of the original bytes without a data URL prefix. |
+| Multiple text clips | Joined lines, one CSV row with a field per clip, or a bulleted list with indented continuation lines. HTML contributes rendered text. Mixed file selections are rejected. |
+
+**Image fidelity.** Original uses the usual clipboard image formats. macOS offers JPEG data alongside a PNG fallback. On other platforms JPEG copies the converted pixels through the usual image clipboard path. Resizing and JPEG conversion use a single frame and can discard metadata. Use **Copy → File** when you need the exact original file.
+
+Conversions accept up to 100 clips totalling 16 MiB and limit the chosen format to 32 MiB. Additional clipboard representations such as the PNG fallback can be larger. Image decoding also uses the app's pixel and memory limits. If no format applies, go back and use the ordinary copy or paste action.
+
 ### Context Menu
 
 Click the three-dot menu button on any clip card, or right-click anywhere on the card, to open the context menu. The menu uses submenus to group related actions. Available actions:

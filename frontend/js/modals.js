@@ -312,6 +312,9 @@ async function handleLightboxFileAction(action, clip) {
         case 'copy-file':
             copyFileToClipboard(clip.id);
             break;
+        case 'copy-as':
+            PasteAs.gallery([clip.id]);
+            break;
         case 'copy-contents':
             copyClipContents(clip.id);
             break;

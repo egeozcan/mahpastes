@@ -461,6 +461,7 @@ function buildBulkMenuItemList(pluginActions) {
     // Copying files onto the host clipboard is desktop-only, same as the
     // toolbar's .desktop-only Copy button.
     if (!isServerMode) {
+        items.push({ id: 'bulk-copy-as', label: 'Copy As…', iconHtml: getMenuIcon('copy-contents'), tooltip: 'Choose a clipboard format' });
         items.push({ id: 'bulk-copy', label: `Copy ${count} files`, iconHtml: getMenuIcon('copy-file'), tooltip: 'Copy selected files to clipboard for pasting' });
     }
     items.push({ id: 'bulk-download', label: `Download ${count} clips`, iconHtml: getMenuIcon('save'), tooltip: 'Save the selected clips as a ZIP file' });
@@ -522,6 +523,9 @@ function handleBulkMenuAction(action, popoverAnchor) {
             break;
         case 'bulk-cancel-expiry':
             bulkCancelExpiry();
+            break;
+        case 'bulk-copy-as':
+            PasteAs.gallery([...selectedIds]);
             break;
         case 'bulk-copy':
             bulkCopyFiles();
@@ -713,6 +717,7 @@ function buildMenuItemList(clip) {
     // "Copy Contents" targets the host clipboard via ClipboardService, which is
     // desktop-only; in server mode it would just throw a "Failed to copy" toast.
     if (!isServerMode && (ct.startsWith('text/') || ct === 'application/json' || ct.startsWith('image/'))) {
+        copyChildren.push({ id: 'copy-as', label: 'Copy As…', iconHtml: getMenuIcon('copy-contents'), tooltip: 'Choose a clipboard format' });
         copyChildren.push({ id: 'copy-contents', label: 'Contents', iconHtml: getMenuIcon('copy-contents'), tooltip: cardMenuTooltips['copy-contents'] });
     }
     // HTML as formatted text, next to Contents (which copies the source).
@@ -882,6 +887,9 @@ async function handleCardAction(action, clipId, triggerButton) {
             break;
         case 'copy-file':
             copyFileToClipboard(id);
+            break;
+        case 'copy-as':
+            PasteAs.gallery([Number(id)]);
             break;
         case 'copy-contents':
             copyClipContents(id);

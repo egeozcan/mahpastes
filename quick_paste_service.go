@@ -22,6 +22,7 @@ type QuickPasteRequest struct {
 	Generation int    `json:"generation"`
 	Query      string `json:"query"`
 	ID         int64  `json:"id"`
+	Format     string `json:"format,omitempty"`
 	CopyOnly   bool   `json:"copy_only"`
 }
 
@@ -29,6 +30,7 @@ type QuickPasteRequest struct {
 type QuickPasteResponse struct {
 	Clips     []coreapp.QuickPasteClip `json:"clips,omitempty"`
 	More      bool                     `json:"more,omitempty"`
+	Options   []PasteOption            `json:"options,omitempty"`
 	Thumbnail string                   `json:"thumbnail,omitempty"`
 }
 
@@ -77,12 +79,12 @@ type QuickPasteService struct {
 	next      int
 	current   *quickSession
 	stopped   bool
-	publishMu sync.Mutex
+	publishMu *sync.Mutex
 	write     func(coreapp.QuickPasteClip, []byte, string, bool) (uint64, error)
 }
 
-func newQuickPasteService(app *coreapp.App, headless bool) *QuickPasteService {
-	return &QuickPasteService{app: app, headless: headless, write: publishQuickPaste}
+func newQuickPasteService(clipboard *ClipboardService, headless bool) *QuickPasteService {
+	return &QuickPasteService{app: clipboard.app, headless: headless, publishMu: &clipboard.publishMu, write: publishQuickPaste}
 }
 
 func writeQuickPaste(clip coreapp.QuickPasteClip, data []byte, path string) error {
@@ -210,6 +212,22 @@ func (s *QuickPasteService) Request(r QuickPasteRequest) (QuickPasteResponse, er
 		return out, errQuickStale
 	}
 	switch r.Action {
+	case "formats":
+		if err := canFormat(pick); err != nil {
+			return out, err
+		}
+		s.mu.Unlock()
+		data, _, err := s.app.QuickPastePayload(q.ctx, pick)
+		if err == nil {
+			var list pasteFormats
+			list, err = pasteChoices([]pasteSource{{pick.Type, data}})
+			out.Options = list.options()
+		}
+		s.mu.Lock()
+		if q.ctx.Err() != nil || q.generation != r.Generation {
+			return QuickPasteResponse{}, errQuickStale
+		}
+		return out, err
 	case "thumb":
 		s.mu.Unlock()
 		out.Thumbnail = s.app.QuickPasteThumbnail(q.ctx, pick)
@@ -227,7 +245,7 @@ func (s *QuickPasteService) Request(r QuickPasteRequest) (QuickPasteResponse, er
 			s.mu.Lock()
 			return out, err
 		}
-		return out, s.chooseLocked(q, pick, r.CopyOnly)
+		return out, s.chooseLocked(q, pick, r.CopyOnly, r.Format)
 	default:
 		return out, errQuickStale
 	}
@@ -235,13 +253,13 @@ func (s *QuickPasteService) Request(r QuickPasteRequest) (QuickPasteResponse, er
 
 // Drop the lock around preparation, OS clipboard calls and the modifier wait
 // so Escape, blur and a second invocation can still cancel delivery.
-func (s *QuickPasteService) chooseLocked(q *quickSession, clip coreapp.QuickPasteClip, copyOnly bool) error {
+func (s *QuickPasteService) chooseLocked(q *quickSession, clip coreapp.QuickPasteClip, copyOnly bool, format string) error {
 	target := q.host.paste
 	if copyOnly {
 		target = nil
 	}
 	s.mu.Unlock()
-	rev, err := s.publish(q, clip, target != nil)
+	rev, err := s.publish(q, clip, target != nil, format)
 	if err == nil && target != nil {
 		deadline := time.Now().Add(400 * time.Millisecond)
 		for q.ctx.Err() == nil && target.held() && time.Now().Before(deadline) {
@@ -277,12 +295,27 @@ func (s *QuickPasteService) chooseLocked(q *quickSession, clip coreapp.QuickPast
 // A canceled OS call may finish after another opening. Queue the next
 // selection behind it, then validate that selection on the latest snapshot.
 // Writers return the revision they published, never a later observation.
-func (s *QuickPasteService) publish(q *quickSession, clip coreapp.QuickPasteClip, direct bool) (uint64, error) {
+func (s *QuickPasteService) publish(q *quickSession, clip coreapp.QuickPasteClip, direct bool, format string) (uint64, error) {
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
+	if format != "" {
+		if err := canFormat(clip); err != nil {
+			return 0, err
+		}
+	}
 	data, path, err := s.app.QuickPastePayload(q.ctx, clip)
 	if err != nil {
 		return 0, err
+	}
+	if format != "" {
+		result, err := convertPaste([]pasteSource{{clip.Type, data}}, format)
+		if err != nil {
+			return 0, err
+		}
+		if err = s.app.CheckQuickPaste(q.ctx, clip); err != nil {
+			return 0, err
+		}
+		clip, data = result.clip(), result.data
 	}
 	if !q.host.focused() || q.ctx.Err() != nil {
 		return 0, errQuickStale
@@ -292,4 +325,14 @@ func (s *QuickPasteService) publish(q *quickSession, clip coreapp.QuickPasteClip
 		return 0, errors.New("Could not copy this clip. Try again or copy it from the gallery.")
 	}
 	return rev, nil
+}
+
+func canFormat(clip coreapp.QuickPasteClip) error {
+	if clip.Size > pasteInputLimit {
+		return errPasteLarge
+	}
+	if clip.Mode == "file" {
+		return errors.New("Choose HTML, JSON, a web URL or a supported image.")
+	}
+	return nil
 }

@@ -1808,6 +1808,14 @@ window.addEventListener('load', async () => {
         // the shortcuts aren't a guaranteed "Failed to copy" toast.
         if (window.mahpastesMode !== 'server') {
             ShortcutManager.register({
+                id: 'clip-copy-as', label: 'Copy As…', category: 'clip',
+                defaultKey: 'shift+c', context: 'clip',
+                callback: () => {
+                    const id = ShortcutManager.getFocusedClipId();
+                    if (id) PasteAs.gallery([id]);
+                }
+            });
+            ShortcutManager.register({
                 id: 'clip-copy', label: 'Copy Clip', category: 'clip',
                 defaultKey: 'c', context: 'clip',
                 callback: () => {
@@ -1902,6 +1910,13 @@ window.addEventListener('load', async () => {
             callback: () => cancelSelection()
         });
         if (window.mahpastesMode !== 'server') {
+            ShortcutManager.register({
+                id: 'bulk-copy-as', label: 'Copy As…', category: 'bulk',
+                defaultKey: 'shift+c', context: 'bulk',
+                callback: () => {
+                    PasteAs.gallery([...selectedIds]);
+                }
+            });
             ShortcutManager.register({
                 id: 'bulk-copy', label: 'Copy Selected', category: 'bulk',
                 defaultKey: 'c', context: 'bulk',

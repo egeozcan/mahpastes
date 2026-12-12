@@ -612,6 +612,13 @@ func applyEXIFOrientation(img *image.RGBA, o int) *image.RGBA {
 	if o <= 1 || o > 8 {
 		return img
 	}
+	return rotateEXIF(img, o)
+}
+
+// rotateEXIF accepts the JPEG decoder's native pixel buffer as well as a
+// scaled thumbnail, avoiding an extra full-size RGBA copy before rotation.
+func rotateEXIF(img image.Image, o int) *image.RGBA {
+	rgba, _ := img.(*image.RGBA)
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	dw, dh := w, h
 	if o >= 5 {
@@ -637,8 +644,11 @@ func applyEXIFOrientation(img *image.RGBA, o int) *image.RGBA {
 			case 8:
 				sx, sy = w-1-y, x
 			}
-			so, do := img.PixOffset(sx, sy), dst.PixOffset(x, y)
-			copy(dst.Pix[do:do+4], img.Pix[so:so+4])
+			if rgba != nil {
+				dst.SetRGBA(x, y, rgba.RGBAAt(sx, sy))
+			} else {
+				dst.Set(x, y, img.At(sx, sy))
+			}
 		}
 	}
 	return dst

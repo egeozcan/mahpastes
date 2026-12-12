@@ -179,7 +179,7 @@ func main() {
 	notificationService := NewNotificationService(core)
 	appInfoService := NewAppInfoService(core)
 	globalShortcutService := NewGlobalShortcutService(dataDir, desktopApp.submitOpenRequest)
-	quickPasteService := newQuickPasteService(core, headless)
+	quickPasteService := newQuickPasteService(clipboardService, headless)
 	globalShortcutService.quickPaste = func() { quickPasteService.toggle(true) }
 	menuEvents := &menuEmitter{}
 

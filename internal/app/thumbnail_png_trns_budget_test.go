@@ -53,6 +53,9 @@ func TestRenderThumbnailBudgetsTransparentGrayscalePNG(t *testing.T) {
 	if err != nil || cfg.ColorModel != color.Gray16Model {
 		t.Fatalf("crafted header: model %v err %v", cfg.ColorModel, err)
 	}
+	if _, err := PasteImageConfig(bomb); err == nil {
+		t.Fatal("Paste As accepted a transparent grayscale PNG over the decode budget")
+	}
 	var rerr error
 	got := allocatedBy(func() { _, _, rerr = renderThumbnail("image/png", bomb) })
 	if !errors.Is(rerr, errThumbPassthrough) {

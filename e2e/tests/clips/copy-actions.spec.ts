@@ -309,3 +309,34 @@ test.describe('Copy Actions', () => {
     });
   });
 });
+
+test('Copy As from the card and keyboard keeps the saved image', async ({ app }) => {
+  const image = await createTempFile(generateTestImage(), 'png');
+  const name = path.basename(image);
+  await app.uploadFile(image);
+  await app.hoverCopySubmenu(name);
+  await app.page.locator('.card-menu-submenu [data-action="copy-as"]').click();
+  await expect(app.page.locator('[data-format="jpeg"]')).toBeVisible();
+  await app.page.keyboard.press('Escape');
+  const card = await app.getClipByFilename(name);
+  await card.focus();
+  await app.page.keyboard.press('Shift+c');
+  await expect(app.page.locator('[data-format="original"]')).toBeFocused();
+  await app.page.locator('[data-format="base64"]').click();
+  await app.expectToast('Copied to clipboard.');
+  await expect(card).toBeFocused();
+  await app.expectClipCount(1);
+});
+
+test('bulk Copy As offers one CSV row and leaves selection intact', async ({ app }) => {
+  const files = await Promise.all(['one', 'two'].map(s => createTempFile(generateTestText(s), 'txt')));
+  for (const file of files) await app.uploadFile(file);
+  const names = files.map(file => path.basename(file));
+  await app.selectClips(names);
+  await app.clickBulkContextMenuItem(names[0], 'bulk-copy-as');
+  await expect(app.page.locator('[data-format="csv"]')).toContainText('one row');
+  await app.page.keyboard.press('ArrowDown');
+  await app.page.keyboard.press('Enter');
+  await app.expectToast('Copied to clipboard.');
+  expect(await app.isBulkToolbarVisible()).toBe(true);
+});

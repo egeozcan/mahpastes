@@ -1733,6 +1733,54 @@ export namespace main {
 	        this.is_default = source["is_default"];
 	    }
 	}
+	export class PasteOption {
+	    id: string;
+	    label: string;
+	    detail: string;
+
+	    static createFrom(source: any = {}) {
+	        return new PasteOption(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.label = source["label"];
+	        this.detail = source["detail"];
+	    }
+	}
+	export class PasteOptions {
+	    revision: string;
+	    options: PasteOption[];
+
+	    static createFrom(source: any = {}) {
+	        return new PasteOptions(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.revision = source["revision"];
+	        this.options = this.convertValues(source["options"], PasteOption);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class PluginInfo {
 	    id: number;
 	    name: string;
@@ -1851,6 +1899,7 @@ export namespace main {
 	    generation: number;
 	    query: string;
 	    id: number;
+	    format?: string;
 	    copy_only: boolean;
 
 	    static createFrom(source: any = {}) {
@@ -1864,12 +1913,14 @@ export namespace main {
 	        this.generation = source["generation"];
 	        this.query = source["query"];
 	        this.id = source["id"];
+	        this.format = source["format"];
 	        this.copy_only = source["copy_only"];
 	    }
 	}
 	export class QuickPasteResponse {
 	    clips?: app.QuickPasteClip[];
 	    more?: boolean;
+	    options?: PasteOption[];
 	    thumbnail?: string;
 
 	    static createFrom(source: any = {}) {
@@ -1880,6 +1931,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.clips = this.convertValues(source["clips"], app.QuickPasteClip);
 	        this.more = source["more"];
+	        this.options = this.convertValues(source["options"], PasteOption);
 	        this.thumbnail = source["thumbnail"];
 	    }
 

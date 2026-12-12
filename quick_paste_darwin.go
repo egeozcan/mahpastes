@@ -29,6 +29,9 @@ import (
 	"go-clipboard/internal/globalshortcut"
 )
 
+//go:embed frontend/js/paste-as.js
+var pasteAsScript string
+
 //go:embed frontend/js/quick-paste.js
 var quickPickerScript string
 
@@ -63,7 +66,7 @@ func (s *QuickPasteService) platformHost(shortcut bool) quickHost {
 		host.info = QuickPasteInfo{}
 	}
 	host.show = func(info QuickPasteInfo) {
-		doc := C.CString(`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"><style>` + quickPickerStyle + `</style></head><body><script>` + quickPickerScript + `</script></body></html>`)
+		doc := C.CString(`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"><style>` + quickPickerStyle + `</style></head><body><script>` + pasteAsScript + quickPickerScript + `</script></body></html>`)
 		defer C.free(unsafe.Pointer(doc))
 		raw, err := json.Marshal(info)
 		if err != nil {

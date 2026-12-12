@@ -33,6 +33,7 @@
         <footer class="qp-bar">
             <span class="qp-help">↑ ↓ Move</span>
             <button type="button" id="qp-pin"></button>
+            <button type="button" id="qp-as"></button>
             <button type="button" id="qp-copy">Copy <kbd>⇧↵</kbd></button>
             <button type="button" id="qp-choose"></button>
         </footer>`;
@@ -44,6 +45,7 @@
     const hint = get('.qp-hint');
     const error = get('.qp-error');
     const pin = get('#qp-pin');
+    const as = get('#qp-as');
     const copy = get('#qp-copy');
     const choose = get('#qp-choose');
     const destination = get('#qp-destination');
@@ -57,6 +59,7 @@
     let modifier = '';
     let newestSession = 0;
     let restoreWindow;
+    let pendingDismissal;
 
     async function request(action, params = {}) {
         const data = { action, session: session.session, generation, ...params };
@@ -85,12 +88,13 @@
 
     function actions() {
         const clip = clips[index];
-        pin.disabled = copy.disabled = choose.disabled = !clip || working;
+        as.disabled = pin.disabled = copy.disabled = choose.disabled = !clip || working;
         input.readOnly = working;
         pin.setAttribute('aria-pressed', String(!!clip?.slot));
         pin.innerHTML = pinIcon + (clip?.slot ? 'Unpin' : 'Pin') + ' <kbd>' + modifier + 'P</kbd>';
         copy.hidden = !session.target;
         const verb = session.target ? 'Paste' : 'Copy';
+        as.innerHTML = verb + ' As… <kbd>' + modifier + '↵</kbd>';
         choose.textContent = working ? 'Working…' : verb + (clip ? ' ' + clip.mode : '') + '  ↵';
     }
 
@@ -101,8 +105,13 @@
         row.className = 'qp-row';
         row.setAttribute('role', 'option');
         row.setAttribute('aria-selected', 'false');
-        row.innerHTML = '<div class="qp-icon"></div><div class="qp-label"><strong></strong><small></small></div><kbd></kbd>';
-        const badge = row.firstElementChild;
+        // Separate hit targets. A press on one control and release on
+        // the other generates a click on their common ancestor.
+        const ordinary = document.createElement('div');
+        ordinary.className = 'qp-ordinary';
+        ordinary.innerHTML = '<div class="qp-icon"></div><div class="qp-label"><strong></strong><small></small></div><kbd></kbd>';
+        row.append(ordinary);
+        const badge = ordinary.firstElementChild;
         badge.innerHTML = icons[clip.mode];
         const excerpt = (clip.preview || '').replace(/\s+/g, ' ').trim();
         const name = clip.name || 'Untitled';
@@ -113,7 +122,18 @@
         if (clip.slot) {
             row.querySelector('kbd').textContent = input.value.trim() ? 'Pin ' + clip.slot : modifier + clip.slot;
         }
-        row.addEventListener('click', () => { if (!working) { select(i); commit('choose'); } });
+        if (clip.mode !== 'file') {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'qp-row-as';
+            button.tabIndex = -1;
+            button.textContent = session.target ? 'Paste As…' : 'Copy As…';
+            button.onclick = e => {
+                if (!working) { select(i); formats(e); }
+            };
+            row.append(button);
+        }
+        ordinary.addEventListener('click', () => { if (!working) { select(i); commit('choose'); } });
         if (clip.mode === 'image') thumbnails.observe(row);
         return row;
     }
@@ -129,7 +149,7 @@
                 const image = new Image();
                 image.alt = '';
                 image.src = result.thumbnail;
-                target.firstElementChild.replaceChildren(image);
+                target.querySelector('.qp-icon').replaceChildren(image);
             }).catch(() => {}); // The type icon remains the fallback.
         }
     }, { root: list });
@@ -196,16 +216,37 @@
         }
     }
 
+    function formats(opener) {
+        const clip = clips[index];
+        if (!clip || working || composing) return;
+        const owner = session;
+        PasteAs.open({
+            opener,
+            destination: destination.textContent + ' · ' + (clip.preview || clip.name || clip.type).slice(0, 100),
+            direct: !!session.target,
+            restore: input,
+            load: () => request('formats', { id: clip.id }),
+            choose: async (format, copyOnly) => {
+                if (owner !== session) return;
+                await request('choose', { id: clip.id, format, copy_only: copyOnly });
+                if (owner === session) hide();
+            },
+            cancel: () => dismiss(),
+        });
+    }
+
     function hide(id) {
         if (!session || (id && session.session !== id)) return;
         clearTimeout(timer);
         ++generation;
+        PasteAs.close();
         session = null;
         clips = [];
         thumbnails.disconnect();
         list.replaceChildren();
         input.value = '';
         dialog.close();
+        dialog.remove();
         lastFocus?.focus?.({ preventScroll: true });
         restoreWindow?.();
         restoreWindow = null;
@@ -213,13 +254,14 @@
 
     function dismiss(action = 'cancel') {
         if (!session) return;
-        request(action).catch(() => {});
+        pendingDismissal = request(action).catch(() => {});
         hide();
     }
 
     async function open(info) {
         if (!info?.session || info.session <= newestSession) return;
         newestSession = info.session;
+        PasteAs.close();
         hide();
         lastFocus = document.activeElement;
         session = info;
@@ -250,6 +292,7 @@
     dialog.addEventListener('cancel', e => { e.preventDefault(); dismiss(); });
     dialog.addEventListener('click', e => { if (e.target === dialog) dismiss(); });
     get('#qp-escape').addEventListener('click', () => dismiss());
+    as.addEventListener('click', formats);
     pin.addEventListener('click', () => commit('pin'));
     copy.addEventListener('click', () => commit('choose', true));
     choose.addEventListener('click', () => commit('choose'));
@@ -274,6 +317,9 @@
                 input.focus();
                 select((index + (e.key === 'ArrowDown' ? 1 : -1) + clips.length) % clips.length);
             }
+        } else if (mod && e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            if (!e.repeat) formats();
         } else if (e.key === 'Enter' && (e.shiftKey || e.target === input)) {
             e.preventDefault();
             if (!e.repeat) commit('choose', e.shiftKey);
@@ -295,7 +341,11 @@
         window.runtime?.EventsOn?.('quick-paste:show', open);
         window.runtime?.EventsOn?.('quick-paste:hide', hide);
         tryButton?.addEventListener('click', async () => {
-            try { open(await service().OpenQuickPaste()); }
+            try {
+                // A rapid reopen must not toggle the still-closing session.
+                await pendingDismissal;
+                open(await service().OpenQuickPaste());
+            }
             catch { showToast('Could not open Quick Paste.', 'error'); }
         });
     }

@@ -134,3 +134,92 @@ test('empty state, recoverable error and mouse choice', async ({ app }) => {
   await page.locator('#qp-row-0').click();
   await expect(page.locator('.qp-picker')).not.toBeVisible();
 });
+
+test('Copy As returns to the same result and submits only the chosen format', async ({ app }) => {
+  const { page } = app;
+  await app.pasteText('https://example.org/one?utm_source=two');
+  await interceptChoice(page);
+  await app.openSettingsModal();
+  await page.locator('#try-quick-paste').click();
+  const search = page.locator('#qp-search');
+  await search.fill('example.org');
+  await expect(page.locator('#qp-row-0')).toContainText('example.org');
+  await page.locator('#qp-as').click();
+  await expect(page.locator('[data-format="clean"]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('example.org');
+  const mod = (await page.locator('#qp-as kbd').textContent())?.includes('⌘') ? 'Meta' : 'Control';
+  await page.keyboard.press(mod + '+Enter');
+  await expect(page.locator('[data-format="clean"]')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Shift+Enter');
+  await expect(page.locator('#qp-search')).not.toBeVisible();
+  expect(await page.evaluate(() => (window as any).qpCalls)).toMatchObject([{ format: 'domain', copy_only: true }]);
+});
+
+async function openWithMockDestination(app: import('../../fixtures/test-fixtures').AppHelper) {
+  const { page } = app;
+  await app.pasteText('https://example.org/article');
+  await interceptChoice(page);
+  await app.openSettingsModal();
+  // Simulate only the destination label. The actual session is copy-only
+  // and interceptChoice prevents any external clipboard write.
+  await page.evaluate(() => {
+    const svc = (window as any).go.main.QuickPasteService;
+    const open = svc.OpenQuickPaste;
+    svc.OpenQuickPaste = async () => {
+      svc.OpenQuickPaste = open;
+      return { ...await open(), target: 'Notes' };
+    };
+  });
+  await page.locator('#try-quick-paste').click();
+}
+
+test('crossing the Paste As edge or double-clicking it never chooses a clip', async ({ app }) => {
+  const { page } = app;
+  await openWithMockDestination(app);
+  const row = page.locator('#qp-row-0');
+  await row.hover();
+  const opener = row.locator('.qp-row-as');
+  const box = (await opener.boundingBox())!;
+  const x = box.x + 3;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 6, y);
+  await page.mouse.up();
+  expect(await page.evaluate(() => (window as any).qpCalls)).toEqual([]);
+  await page.mouse.dblclick(x, y, { delay: 75 });
+  await expect(page.locator('[data-format="clean"]')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).qpCalls)).toEqual([]);
+  await page.locator('[data-format="domain"]').click();
+  await expect(page.locator('#qp-search')).not.toBeVisible();
+  expect(await page.evaluate(() => (window as any).qpCalls)).toMatchObject([{ format: 'domain', copy_only: false }]);
+});
+
+test('a pointer can copy a different format without sending to the destination', async ({ app }) => {
+  const { page } = app;
+  await openWithMockDestination(app);
+  await page.locator('#qp-as').click();
+  await expect(page.locator('.paste-as .qp-meta')).toContainText('Paste into Notes');
+  await page.evaluate(() => {
+    const svc = (window as any).go.main.QuickPasteService;
+    const request = svc.Request;
+    svc.Request = (r: any) => {
+      if (r.action !== 'choose') return request(r);
+      svc.Request = request;
+      return Promise.reject(r.copy_only && r.format === 'domain' ? 'Copy failed' : 'Unexpected paste');
+    };
+  });
+  const copy = page.getByRole('button', { name: 'Copy Domain without pasting' });
+  await copy.click();
+  await expect(page.locator('.pa-status')).toHaveText('Copy failed');
+  await expect(copy).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: 'Copy Markdown link without pasting' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#qp-search')).not.toBeVisible();
+  expect(await page.evaluate(() => (window as any).qpCalls)).toMatchObject([{ format: 'domain', copy_only: true }]);
+});

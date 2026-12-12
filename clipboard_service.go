@@ -6,6 +6,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"strings"
+	"sync"
 
 	coreapp "go-clipboard/internal/app"
 	"go-clipboard/internal/cliputil"
@@ -17,7 +18,8 @@ import (
 // ClipboardService handles clipboard copy operations.
 // This is a separate struct to stay under the Wails method binding limit (~49 per struct).
 type ClipboardService struct {
-	app *coreapp.App
+	app       *coreapp.App
+	publishMu sync.Mutex // Serializes Copy As and Quick Paste through the OS write.
 }
 
 // NewClipboardService creates a new clipboard service.

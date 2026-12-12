@@ -202,8 +202,14 @@ func decodeHTMLClip(data []byte) string {
 // dropped, and invalid UTF-8 is replaced so the string converts.
 func richTextHTML(data []byte) string {
 	doc := strings.ToValidUTF8(decodeHTMLClip(data), "\uFFFD")
+	return normalizeHTMLCharset(doc, true)
+}
+
+// A source fragment without a declaration stays a fragment. Cocoa needs
+// an explicit declaration even for fragments on the rich-text pasteboard.
+func normalizeHTMLCharset(doc string, requireDeclaration bool) string {
 	decls := htmlCharsetDecls(doc)
-	truthful := len(decls) > 0
+	truthful := !requireDeclaration || len(decls) > 0
 	for _, d := range decls {
 		if !isUTF8Label(d.label) {
 			truthful = false
@@ -261,7 +267,17 @@ var htmlBlockBreaks = map[string]int{
 // flavour that accompanies rich text: the visible text with whitespace
 // collapsed, block elements on their own lines, table cells tab separated,
 // and <pre> kept verbatim.
-func htmlPlainText(src string) string {
+func htmlPlainText(src string) string { return htmlText(src, false) }
+func htmlMarkdown(src string) string  { return htmlText(src, true) }
+
+var markdownTextEscape = strings.NewReplacer("\\", "\\\\", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "`", "\\`", "<", "&lt;")
+
+func htmlText(src string, markdown bool) string {
+	var href string
+	var ordered []int
+
+	var codeTag string
+	var code strings.Builder
 	var b strings.Builder
 	z := html.NewTokenizer(strings.NewReader(src))
 	skip, pre := 0, 0
@@ -284,20 +300,83 @@ func htmlPlainText(src string) string {
 			pendingSpace = false
 		}
 	}
+	// Delay opening markers until the first word so whitespace at the
+	// edges of an HTML selection stays outside Markdown emphasis.
+	var opening []byte
 	writeWord := func(w string) {
 		flush()
 		if pendingSpace && !atLineStart {
 			b.WriteByte(' ')
+		}
+		if len(opening) > 0 {
+			b.Write(opening)
+			opening = opening[:0]
 		}
 		b.WriteString(w)
 		pendingSpace = false
 		atLineStart = false
 	}
 
+	finishCode := func() {
+		if codeTag == "" {
+			return
+		}
+		text := code.String()
+		longest, run := 0, 0
+		for _, r := range text {
+			if r == '`' {
+				run++
+				longest = max(longest, run)
+			} else {
+				run = 0
+			}
+		}
+		if codeTag == "pre" {
+			fence := strings.Repeat("`", max(3, longest+1))
+			breakLines(2)
+			writeWord(fence)
+			b.WriteByte('\n')
+			b.WriteString(text)
+			if !strings.HasSuffix(text, "\n") {
+				b.WriteByte('\n')
+			}
+			writeWord(fence)
+			breakLines(2)
+		} else if text != "" {
+			marker := strings.Repeat("`", longest+1)
+			pad := strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") || (strings.HasPrefix(text, " ") && strings.HasSuffix(text, " ") && strings.TrimSpace(text) != "")
+			writeWord(marker)
+			if pad {
+				b.WriteByte(' ')
+			}
+			b.WriteString(text)
+			if pad {
+				b.WriteByte(' ')
+			}
+			b.WriteString(marker)
+		}
+		codeTag = ""
+		code.Reset()
+	}
+	mark := func(marker string, start bool) {
+		if start {
+			opening = append(opening, marker...)
+			return
+		}
+		space := pendingSpace
+		pendingSpace = false
+		if bytes.HasSuffix(opening, []byte(marker)) {
+			opening = opening[:len(opening)-len(marker)]
+		} else {
+			writeWord(marker)
+		}
+		pendingSpace = space
+	}
 	for {
 		tt := z.Next()
 		switch tt {
 		case html.ErrorToken:
+			finishCode()
 			return strings.TrimSpace(b.String())
 		case html.TextToken:
 			if skip > 0 {
@@ -310,6 +389,10 @@ func htmlPlainText(src string) string {
 				}
 				inHead = false
 			}
+			if codeTag != "" {
+				code.WriteString(text)
+				continue
+			}
 			if pre > 0 {
 				flush()
 				b.WriteString(text)
@@ -317,15 +400,20 @@ func htmlPlainText(src string) string {
 				pendingSpace = false
 				continue
 			}
+			if markdown {
+				text = markdownTextEscape.Replace(text)
+			}
 			leading, trailing := htmlEdgeSpace(text)
 			if leading {
 				pendingSpace = true
 			}
-			for i, w := range strings.Fields(text) {
-				if i > 0 {
+			first := true
+			for w := range strings.FieldsSeq(text) {
+				if !first {
 					pendingSpace = true
 				}
 				writeWord(w)
+				first = false
 			}
 			if trailing {
 				pendingSpace = true
@@ -359,6 +447,74 @@ func htmlPlainText(src string) string {
 			if name == "body" {
 				continue
 			}
+			if codeTag != "" {
+				if name == codeTag && !start {
+					finishCode()
+				} else if name == "br" && start {
+					code.WriteByte('\n')
+				}
+				continue
+			}
+			if markdown && (name == "pre" || name == "code") {
+				if start {
+					codeTag = name
+				}
+				continue
+			}
+			if markdown {
+				if n := htmlBlockBreaks[name]; n > 0 {
+					breakLines(n)
+				}
+				switch name {
+				case "strong", "b":
+					mark("**", start)
+				case "em", "i":
+					mark("*", start)
+				case "h1", "h2", "h3", "h4", "h5", "h6":
+					if start {
+						writeWord(strings.Repeat("#", int(name[1]-'0')))
+						pendingSpace = true
+					}
+				case "ul", "ol":
+					if start {
+						n := 0
+						if name == "ol" {
+							n = 1
+						}
+						ordered = append(ordered, n)
+					} else if len(ordered) > 0 {
+						ordered = ordered[:len(ordered)-1]
+					}
+				case "li":
+					if start {
+						marker := "-"
+						if i := len(ordered) - 1; i >= 0 && ordered[i] > 0 {
+							marker = fmt.Sprintf("%d.", ordered[i])
+							ordered[i]++
+						}
+						writeWord(marker)
+						pendingSpace = true
+					}
+				case "a":
+					if start {
+						href = ""
+						for more := true; more; {
+							k, v, next := z.TagAttr()
+							if string(k) == "href" {
+								href = string(v)
+								break
+							}
+							more = next
+						}
+						if href != "" {
+							writeWord("[")
+						}
+					} else if href != "" {
+						writeWord(markdownDestination(href))
+						href = ""
+					}
+				}
+			}
 			switch {
 			case name == "br" && start:
 				flush()
@@ -378,7 +534,7 @@ func htmlPlainText(src string) string {
 				} else if tt == html.EndTagToken && pre > 0 {
 					pre--
 				}
-			case htmlBlockBreaks[name] > 0:
+			case !markdown && htmlBlockBreaks[name] > 0:
 				breakLines(htmlBlockBreaks[name])
 			}
 		}

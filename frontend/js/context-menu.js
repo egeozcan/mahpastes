@@ -86,6 +86,7 @@ const ContextMenu = (() => {
         'archive': 'clip-archive',
         'delete': 'clip-delete',
         'copy-file': 'clip-copy',
+        'copy-as': 'clip-copy-as',
         // No hints on the bulk menu. With a card focused (which is how that
         // menu is opened from the keyboard, and where focus returns), the
         // same keys belong to the focused card and act on that one clip:

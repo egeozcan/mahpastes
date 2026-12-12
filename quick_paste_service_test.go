@@ -24,7 +24,7 @@ func testPicker(t *testing.T) (*QuickPasteService, QuickPasteRequest) {
 	}
 	app := &coreapp.App{}
 	app.SetDB(db)
-	s := newQuickPasteService(app, true)
+	s := newQuickPasteService(NewClipboardService(app), true)
 	s.bridge = wailsbridge.NewForTesting()
 	t.Cleanup(s.stop)
 	s.write = func(clip coreapp.QuickPasteClip, data []byte, path string, direct bool) (uint64, error) {

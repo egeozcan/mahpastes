@@ -6,6 +6,14 @@ export function BulkCopyFilesToClipboard(arg1) {
   return window['go']['main']['ClipboardService']['BulkCopyFilesToClipboard'](arg1);
 }
 
+export function CopyAs(arg1, arg2, arg3) {
+  return window['go']['main']['ClipboardService']['CopyAs'](arg1, arg2, arg3);
+}
+
+export function CopyAsOptions(arg1) {
+  return window['go']['main']['ClipboardService']['CopyAsOptions'](arg1);
+}
+
 export function CopyClipAsRichText(arg1) {
   return window['go']['main']['ClipboardService']['CopyClipAsRichText'](arg1);
 }

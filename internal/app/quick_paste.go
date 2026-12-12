@@ -193,9 +193,8 @@ func (a *App) QuickPastePayload(ctx context.Context, clip QuickPasteClip) ([]byt
 		return nil, "", err
 	}
 	if clip.Mode == "image" {
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || !withinDecodeBudget(cfg) {
-			return nil, "", errors.New("Image cannot be decoded safely. Copy it as a file from the gallery.")
+		if _, err := PasteImageConfig(data); err != nil {
+			return nil, "", err
 		}
 	}
 	return data, "", nil

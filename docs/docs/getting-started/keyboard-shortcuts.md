@@ -62,6 +62,7 @@ When a clip card has keyboard focus:
 |----------|--------|
 | <span className="keyboard-key">Enter</span> | Open in lightbox |
 | <span className="keyboard-key">C</span> | Copy clip as file |
+| Shift+C | [Copy As…](../features/clipboard-management.md#paste-as) on desktop |
 | <span className="keyboard-key">D</span> | Delete clip |
 | <span className="keyboard-key">E</span> | Archive / unarchive |
 | <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">D</span> | Download clip |
@@ -77,6 +78,7 @@ When clips are selected:
 |----------|--------|
 | <span className="keyboard-key">Esc</span> | Clear selection |
 | <span className="keyboard-key">C</span> | Copy selected as files |
+| Shift+C | Copy As… in selection order when no card has focus (desktop) |
 | <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">C</span> | Copy selected as files |
 | <span className="keyboard-key">D</span> | Delete selected |
 | <span className="keyboard-key">E</span> | Archive selected |
@@ -251,7 +253,7 @@ The shortcuts above work while the mahpastes window has focus. Three more work f
 | Save clipboard and edit it | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">E</span> | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Alt</span> + <span className="keyboard-key">Shift</span> + <span className="keyboard-key">E</span> |
 | [Quick Paste](../features/clipboard-management.md#quick-paste) | Control+Command+P | Ctrl+Alt+Shift+P |
 
-In Quick Paste, use ↑ and ↓ to select, Enter to paste or copy, Shift+Enter to copy only, and Esc to dismiss. Command/Ctrl+P toggles a pin. With search empty, Command/Ctrl+1 through 9 chooses a numbered favorite.
+In Quick Paste, use ↑ and ↓ to select, Enter to paste or copy, Shift+Enter to copy only, and Esc to dismiss. **Command/Ctrl+Enter** opens [Paste As](../features/clipboard-management.md#paste-as). Use ↑ and ↓ to choose a format, Enter to apply it, Shift+Enter to copy only, or Esc to go back. Command/Ctrl+P toggles a pin. With search empty, Command/Ctrl+1 through 9 chooses a numbered favorite.
 
 Change or remove them under **Settings → Global Shortcuts**. Under Wayland on Linux, the two save actions can be bound to
 `~/.local/bin/mahpastes --paste-clipboard` or `--edit-clipboard` in your desktop's keyboard settings.
