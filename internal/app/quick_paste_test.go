@@ -1,0 +1,159 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func quickLibrary(t *testing.T) *App {
+	t.Helper()
+	t.Setenv("MAHPASTES_DATA_DIR", t.TempDir())
+	db, err := initDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return &App{db: db}
+}
+
+func qpInsert(t *testing.T, a *App, name, mime, text string) int64 {
+	t.Helper()
+	r, err := a.db.Exec("INSERT INTO clips(filename,content_type,data,content_hash) VALUES(?,?,?,?)", name, mime, []byte(text), computeContentHash([]byte(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := r.LastInsertId()
+	return id
+}
+
+func qpSearch(t *testing.T, a *App, query string) []QuickPasteClip {
+	t.Helper()
+	out, err := a.QuickPasteSearch(t.Context(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestQuickPasteSearch(t *testing.T) {
+	a := quickLibrary(t)
+	qpInsert(t, a, "needle", "text/plain", "hi")
+	qpInsert(t, a, "needle.txt", "text/plain", "hello")
+	qpInsert(t, a, "late", "application/json", strings.Repeat("x", 700)+"needle_100%")
+	qpInsert(t, a, "binary", "application/pdf", "needle")
+	rows := qpSearch(t, a, "Needle")
+	if len(rows) != 3 || rows[0].Name != "needle" || rows[1].Name != "needle.txt" || !strings.Contains(rows[2].Preview, "needle") {
+		t.Fatalf("got %+v", rows)
+	}
+	if got := qpSearch(t, a, "_100%"); len(got) != 1 || got[0].Name != "late" {
+		t.Fatal(got)
+	}
+	if got := qpSearch(t, a, "pdf"); len(got) != 1 || got[0].Mode != "file" {
+		t.Fatal(got)
+	}
+	for i := 0; i < 60; i++ {
+		qpInsert(t, a, "new", "text/plain", "ok")
+	}
+	if len(qpSearch(t, a, "")) != QuickPasteLimit+1 || len(qpSearch(t, a, "needle")) != 3 {
+		t.Fatal("limited before searching")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := a.QuickPasteSearch(ctx, "abc"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	for _, q := range []string{"", "hi"} {
+		stmt, args := quickPasteSQL(q)
+		if past := clipsColumnsReadPastBlob(t, a.db, stmt, args...); len(past) > 0 {
+			t.Errorf("read past blob: %v", past)
+		}
+	}
+}
+
+func TestQuickPasteVisibilityAndRevision(t *testing.T) {
+	a := quickLibrary(t)
+	id := qpInsert(t, a, "private", "text/plain", "secret")
+	c := qpSearch(t, a, "")[0]
+	data, _, err := a.QuickPastePayload(t.Context(), c)
+	if err != nil || string(data) != "secret" {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"is_archived=1", "expires_at='1999-01-01'", "content_hash='changed'", "filename='edited'", "content_type='application/pdf'"} {
+		if _, err := a.db.Exec("UPDATE clips SET " + change); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := a.QuickPastePayload(t.Context(), c); !errors.Is(err, ErrQuickPasteChanged) {
+			t.Fatalf("%s: %v", change, err)
+		}
+		if _, err := a.db.Exec("UPDATE clips SET filename='private',content_type='text/plain',content_hash=?,expires_at=NULL,is_archived=0", c.Hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := createTestTag(t, a.db, "hidden", "#111111")
+	child := createTestTag(t, a.db, "hidden/sub", "#111111")
+	if _, err := a.db.Exec("INSERT INTO clip_tags VALUES(?,?)", id, child); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetHiddenTags([]int64{root}); err != nil {
+		t.Fatal(err)
+	}
+	if len(qpSearch(t, a, "")) != 0 || len(qpSearch(t, a, "secret")) != 0 {
+		t.Fatal("hidden clip shown")
+	}
+	if err := a.QuickPastePin(t.Context(), c); !errors.Is(err, ErrQuickPasteChanged) {
+		t.Fatal(err)
+	}
+	if _, _, err := a.QuickPastePayload(t.Context(), c); !errors.Is(err, ErrQuickPasteChanged) {
+		t.Fatal(err)
+	}
+}
+
+func TestQuickPasteSlotsAndRanking(t *testing.T) {
+	a := quickLibrary(t)
+	for i := 1; i <= 12; i++ {
+		qpInsert(t, a, fmt.Sprint(i), "text/plain", "body")
+	}
+	pick := func(id int64) QuickPasteClip {
+		for _, c := range qpSearch(t, a, "") {
+			if c.ID == id {
+				return c
+			}
+		}
+		t.Fatalf("missing %d", id)
+		return QuickPasteClip{}
+	}
+	if err := a.RecordQuickPaste(pick(1)); err != nil {
+		t.Fatal(err)
+	}
+	rows := qpSearch(t, a, "")
+	if rows[0].ID != 12 || rows[1].ID != 1 {
+		t.Fatal(rows)
+	}
+	pin := func(id int64) {
+		if err := a.QuickPastePin(t.Context(), pick(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 9; i++ {
+		pin(int64(i))
+	}
+	if err := a.QuickPastePin(t.Context(), pick(10)); err == nil {
+		t.Fatal("expected full")
+	}
+	pin(2)
+	pin(10)
+	if pick(10).Slot != 2 || pick(3).Slot != 3 {
+		t.Fatal("slots moved")
+	}
+	if _, err := a.db.Exec("UPDATE clips SET is_archived=1 WHERE id=1; DELETE FROM clips WHERE id=4"); err != nil {
+		t.Fatal(err)
+	}
+	pin(11)
+	pin(12)
+	if pick(11).Slot != 1 || pick(12).Slot != 4 {
+		t.Fatal(qpSearch(t, a, ""))
+	}
+}

@@ -289,6 +289,18 @@ video/*        → Video player
 
 ## Retrieving Clips
 
+### Quick Paste
+
+With the desktop app running, press **Control+Command+P** on macOS or **Ctrl+Alt+Shift+P** on Windows or Linux with X11. You can change or remove this shortcut under **Settings → Global Shortcuts**. **Try Quick Paste** in Settings opens the picker in copy-only mode, including on Wayland.
+
+1. Type part of a filename, type or phrase inside a text or JSON clip. The picker searches all active clips, independent of gallery filters. It skips archived, expired and hidden clips, including descendants of hidden tags. Narrow the search if more than 40 clips match.
+2. Use ↑ and ↓ to choose. The action button shows whether you will get text, image contents or a file. HTML copies as source. Text over 16 MiB, images over 64 MiB, unsupported formats and other files use a temporary file reference.
+3. Check the destination above the list. Press **Enter** or click a row to paste into that window when available. **Shift+Enter** always copies only. The selected clip stays on the clipboard. **Esc** dismisses the picker.
+
+**Favorites.** Select a clip and press Command/Ctrl+P or click **Pin**. With the search empty, press Command/Ctrl and a slot number from 1 to 9 to use that favorite. Unpinning frees its number without moving other pins. Pinning can reclaim a slot if its clip is hidden or archived. The newest clip comes first, followed by pinned and frequently or recently used clips. These preferences stay on this machine and are cleared when restoring a backup.
+
+**Direct paste.** On macOS, enable mahpastes in **System Settings → Privacy & Security → Accessibility** for direct paste. The two save shortcuts and copying need no such permission. The floating panel leaves the main window alone. On Windows the picker opens over the gallery and returns to the previous window. If the destination cannot be verified or refuses the paste shortcut, use the normal paste command there. On Linux the picker copies only. Wayland also requires opening the picker from Settings.
+
 ### Context Menu
 
 Click the three-dot menu button on any clip card, or right-click anywhere on the card, to open the context menu. The menu uses submenus to group related actions. Available actions:

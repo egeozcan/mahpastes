@@ -1,5 +1,5 @@
-// Global Shortcuts settings: the system-wide combinations that save the
-// clipboard (and save it to edit) from any application. Capability based like
+// Global Shortcuts settings: the system-wide combinations that save or
+// retrieve clips from any application. Capability based like
 // desktop-lifecycle-settings.js: the headless adapter has no
 // GlobalShortcutService, so the section stays hidden in server mode.
 //
@@ -69,6 +69,11 @@
             notes.push('They work while mahpastes is running. Turn on Keep running when the window is closed to keep them after closing the window.');
         }
         notes.push('Saving without editing stays in the background: turn on System Notifications to be told when it is done.');
+        if (value.platform === 'darwin') {
+            notes.push('For direct paste, allow mahpastes in System Settings → Privacy & Security → Accessibility. Quick Paste can always copy.');
+        } else if (value.platform === 'linux') {
+            notes.push('Quick Paste copies the selected clip. Switch back and paste it manually.');
+        }
         return notes.join(' ');
     }
 

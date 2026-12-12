@@ -34,10 +34,12 @@ const (
 	ActionCapture Action = "capture"
 	// ActionCaptureEdit saves the clipboard and opens the new clip in the editor.
 	ActionCaptureEdit Action = "capture_edit"
+	// ActionQuickPaste opens the picker without capturing the clipboard.
+	ActionQuickPaste Action = "quick_paste"
 )
 
 // Actions lists every action, in display order.
-var Actions = []Action{ActionCapture, ActionCaptureEdit}
+var Actions = []Action{ActionCapture, ActionCaptureEdit, ActionQuickPaste}
 
 // Label is the action's name in the settings.
 func (a Action) Label() string {
@@ -46,16 +48,18 @@ func (a Action) Label() string {
 		return "Save clipboard as a clip"
 	case ActionCaptureEdit:
 		return "Save clipboard and edit it"
+	case ActionQuickPaste:
+		return "Quick Paste"
 	}
 	return string(a)
 }
 
 // DefaultCombo is the shortcut an action has until the user changes it.
-// Neither is a system or common application shortcut; Ctrl+Alt alone is
+// None is a system or common application shortcut; Ctrl+Alt alone is
 // avoided on Windows and Linux because it is AltGr on many layouts (AltGr+E
 // types €).
 func DefaultCombo(a Action, goos string) string {
-	key := map[Action]string{ActionCapture: "v", ActionCaptureEdit: "e"}[a]
+	key := map[Action]string{ActionCapture: "v", ActionCaptureEdit: "e", ActionQuickPaste: "p"}[a]
 	if key == "" {
 		return ""
 	}

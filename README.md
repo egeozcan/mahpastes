@@ -11,6 +11,7 @@ Documentation: https://egeozcan.github.io/mahpastes/
 ## Features
 
 - **Paste Anything** — Images, text, code, JSON, HTML, and files (paste or drag & drop)
+- **[Quick Paste](docs/docs/features/clipboard-management.md#quick-paste)** — Press Control+Command+P on macOS or Ctrl+Alt+Shift+P on Windows/X11 to search active clips, pin favorites and paste or copy a selection.
 - **Fast Navigation** — Keyboard-first workflow with drawer + modal shortcuts and a built-in cheatsheet (`?`)
 - **Custom Shortcuts** — Rebind key mappings from **Settings > Shortcuts**
 - **Archive** — Keep important clips separate from your active workspace

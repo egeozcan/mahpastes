@@ -144,6 +144,18 @@ func initDB() (*sql.DB, error) {
 		return nil, err
 	}
 
+	// Desktop-local Quick Paste history is intentionally omitted from backups.
+	// Removing a clip (including during a restore) releases its slot.
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS quick_paste (
+		clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+		slot INTEGER UNIQUE CHECK (slot BETWEEN 1 AND 9),
+		uses INTEGER NOT NULL DEFAULT 0,
+		last_used INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create quick paste table: %w", err)
+	}
+
 	// Create settings table
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS settings (
 		key TEXT PRIMARY KEY,

@@ -243,15 +243,18 @@ Customize shortcuts from **Menu Drawer → Settings → Keyboard Shortcuts**:
 
 ## Global Shortcuts
 
-The shortcuts above work while the mahpastes window has focus. Two more work from any app:
+The shortcuts above work while the mahpastes window has focus. Three more work from any app:
 
 | Action | macOS | Windows and Linux |
 |--------|-------|-------------------|
 | Save clipboard as a clip | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">V</span> | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Alt</span> + <span className="keyboard-key">Shift</span> + <span className="keyboard-key">V</span> |
 | Save clipboard and edit it | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Cmd</span> + <span className="keyboard-key">E</span> | <span className="keyboard-key">Ctrl</span> + <span className="keyboard-key">Alt</span> + <span className="keyboard-key">Shift</span> + <span className="keyboard-key">E</span> |
+| [Quick Paste](../features/clipboard-management.md#quick-paste) | Control+Command+P | Ctrl+Alt+Shift+P |
 
-Change or remove them under **Settings → Global Shortcuts**. Under Wayland on Linux, bind
-`~/.local/bin/mahpastes --paste-clipboard` or `--edit-clipboard` in your desktop's keyboard settings
-instead. See
+In Quick Paste, use ↑ and ↓ to select, Enter to paste or copy, Shift+Enter to copy only, and Esc to dismiss. Command/Ctrl+P toggles a pin. With search empty, Command/Ctrl+1 through 9 chooses a numbered favorite.
+
+Change or remove them under **Settings → Global Shortcuts**. Under Wayland on Linux, the two save actions can be bound to
+`~/.local/bin/mahpastes --paste-clipboard` or `--edit-clipboard` in your desktop's keyboard settings.
+Open Quick Paste from Settings on Wayland. See
 [Save the Clipboard from a Global Shortcut](../features/clipboard-management.md#save-the-clipboard-from-a-global-shortcut)
 for details.

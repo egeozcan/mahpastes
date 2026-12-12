@@ -1035,6 +1035,30 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class QuickPasteClip {
+	    id: number;
+	    name: string;
+	    type: string;
+	    size: number;
+	    preview: string;
+	    slot: number;
+	    mode: string;
+
+	    static createFrom(source: any = {}) {
+	        return new QuickPasteClip(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.type = source["type"];
+	        this.size = source["size"];
+	        this.preview = source["preview"];
+	        this.slot = source["slot"];
+	        this.mode = source["mode"];
+	    }
+	}
 	export class ReleaseInfo {
 	    version: string;
 	    url: string;
@@ -1783,6 +1807,82 @@ export namespace main {
 	        this.max_size = source["max_size"];
 	    }
 	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class QuickPasteInfo {
+	    raise: boolean;
+	    session: number;
+	    platform: string;
+	    target: string;
+	    hint: string;
+
+	    static createFrom(source: any = {}) {
+	        return new QuickPasteInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.raise = source["raise"];
+	        this.session = source["session"];
+	        this.platform = source["platform"];
+	        this.target = source["target"];
+	        this.hint = source["hint"];
+	    }
+	}
+	export class QuickPasteRequest {
+	    action: string;
+	    session: number;
+	    generation: number;
+	    query: string;
+	    id: number;
+	    copy_only: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new QuickPasteRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.action = source["action"];
+	        this.session = source["session"];
+	        this.generation = source["generation"];
+	        this.query = source["query"];
+	        this.id = source["id"];
+	        this.copy_only = source["copy_only"];
+	    }
+	}
+	export class QuickPasteResponse {
+	    clips?: app.QuickPasteClip[];
+	    more?: boolean;
+	    thumbnail?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new QuickPasteResponse(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.clips = this.convertValues(source["clips"], app.QuickPasteClip);
+	        this.more = source["more"];
+	        this.thumbnail = source["thumbnail"];
+	    }
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;

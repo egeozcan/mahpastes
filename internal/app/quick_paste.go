@@ -1,0 +1,246 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"image"
+	"image/png"
+	"io"
+	"os"
+	"strings"
+)
+
+// QuickPasteClip describes a displayed revision, never the clipboard payload.
+// Keep the hash in Go. The picker sends back only a row ID and query generation.
+type QuickPasteClip struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Size    int64  `json:"size"`
+	Preview string `json:"preview"`
+	Slot    int    `json:"slot"`
+	Mode    string `json:"mode"`
+	Hash    string `json:"-"`
+}
+
+// QuickPasteLimit excludes the extra row used to detect truncation.
+const QuickPasteLimit = 40
+
+// ErrQuickPasteChanged means the displayed revision is no longer available.
+var ErrQuickPasteChanged = errors.New("Clip changed or is no longer available. Search again.")
+
+// Resolve hidden subtrees inside the same snapshot as the clips, independently
+// of the main window's temporary "Show hidden clips" preference.
+var quickVisible = `c.is_archived = 0 AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)
+ AND c.id NOT IN (
+ SELECT ct.clip_id FROM clip_tags ct WHERE ct.tag_id IN (
+ SELECT child.id FROM tags child JOIN tags root ON child.id = root.id OR ` + underTagColSQL("child.name", "root.name") + `
+ WHERE root.id IN (SELECT value FROM json_each((SELECT value FROM settings WHERE key='hidden_tags')))))`
+
+func quickPasteSQL(query string) (string, []any) {
+	clause, args := buildClipSearchClause(&clipSearchSpec{Query: query, InContent: true})
+	score := `(c.id = (SELECT c.id FROM clips c INDEXED BY ` + clipListingIndex + ` WHERE ` + quickVisible + `
+		ORDER BY c.created_at DESC, c.id DESC LIMIT 1))`
+	preview := clipPreviewExpr("src.")
+	if query != "" {
+		score = `CASE WHEN c.filename = ? COLLATE NOCASE THEN 2 WHEN instr(lower(c.filename),lower(?)) = 1 THEN 1 ELSE 0 END`
+		args = append([]any{query, query}, args...)
+		// Show the matching passage even when it falls beyond the card preview.
+		preview = `CASE WHEN p.content_type LIKE 'text/%' OR p.content_type='application/json' THEN
+			substr(CAST(src.data AS TEXT), max(1, instr(lower(CAST(src.data AS TEXT)),lower(?))-36), 180) END`
+		args = append(args, query)
+	}
+	// Rank metadata before reading any previews. A use adds an hour of
+	// rank, capped at one day so a favorite cannot crowd out new clips forever.
+	return `WITH page AS MATERIALIZED (
+		SELECT c.id, c.filename, c.content_type, c.content_hash, length(c.data) AS size, u.slot, ` + score + ` AS score,
+        max(unixepoch(c.created_at),coalesce(u.last_used,0)) + min(24,coalesce(u.uses,0))*3600 AS recency
+		FROM clips c INDEXED BY ` + clipListingIndex + ` LEFT JOIN quick_paste u ON u.clip_id=c.id
+		WHERE ` + quickVisible + clause + `
+		ORDER BY score DESC, u.slot ASC NULLS LAST, recency DESC, c.id DESC LIMIT 41)
+	SELECT p.id, coalesce(p.filename,''), p.content_type, coalesce(p.content_hash,''), p.size, coalesce(p.slot,0), ` + preview + `
+	FROM page p CROSS JOIN clips src ON src.id=p.id ORDER BY p.score DESC, p.slot ASC NULLS LAST, p.recency DESC, p.id DESC`, args
+}
+
+// QuickPasteSearch uses its own cancellation context, never the gallery's.
+func (a *App) QuickPasteSearch(ctx context.Context, query string) ([]QuickPasteClip, error) {
+	query = strings.TrimSpace(query)
+	if len(query) > 1024 {
+		return nil, errors.New("Search is too long. Try a shorter phrase.")
+	}
+	stmt, args := quickPasteSQL(query)
+	rows, err := a.db.QueryContext(ctx, stmt, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []QuickPasteClip{}
+	for rows.Next() {
+		var clip QuickPasteClip
+		var text []byte
+		if err := rows.Scan(&clip.ID, &clip.Name, &clip.Type, &clip.Hash, &clip.Size, &clip.Slot, &text); err != nil {
+			return nil, err
+		}
+		clip.Preview = strings.ToValidUTF8(string(text), "")
+		clip.Mode = quickPasteMode(clip.Type, clip.Size)
+		out = append(out, clip)
+	}
+	return out, rows.Err()
+}
+
+func quickPasteMode(mime string, size int64) string {
+	if size <= maxEditableTextBytes && (strings.HasPrefix(mime, "text/") || mime == "application/json") {
+		return "text"
+	}
+	if size <= thumbMaxSourceBytes {
+		switch mime {
+		case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp":
+			return "image"
+		}
+	}
+	return "file"
+}
+
+type quickReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (clip QuickPasteClip) read(ctx context.Context, db quickReader, data *[]byte, limit int) error {
+	cols, extra := "1", ""
+	var ok int
+	var dest any = &ok
+	args := []any{clip.ID, clip.Hash, clip.Name, clip.Type}
+	if data != nil {
+		cols, extra = "c.data", " AND octet_length(c.data)<=?"
+		args = append(args, limit)
+		dest = data
+	}
+	err := db.QueryRowContext(ctx, "SELECT "+cols+` FROM clips c WHERE `+quickVisible+` AND c.id=?
+	AND coalesce(c.content_hash,'')=? AND coalesce(c.filename,'')=? AND c.content_type=?`+extra, args...).Scan(dest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrQuickPasteChanged
+	}
+	return err
+}
+
+// QuickPastePin toggles a favorite without renumbering other visible slots.
+func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip) error {
+	tx, err := beginWriteTx(a.db, "quick_paste")
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := clip.read(ctx, tx, nil, 0); err != nil {
+		return err
+	}
+	if clip.Slot != 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE quick_paste SET slot=NULL WHERE clip_id=? AND slot=?", clip.ID, clip.Slot); err != nil {
+			return err
+		}
+	} else {
+		// Reclaim invisible slots without disclosing their names or renumbering.
+		if _, err := tx.ExecContext(ctx, `UPDATE quick_paste SET slot=NULL WHERE slot IS NOT NULL AND clip_id NOT IN
+			(SELECT c.id FROM clips c INDEXED BY `+clipListingIndex+` WHERE `+quickVisible+`)`); err != nil {
+			return err
+		}
+		var slot int
+		err = tx.QueryRowContext(ctx, `WITH slots(n) AS (VALUES(1),(2),(3),(4),(5),(6),(7),(8),(9))
+		SELECT n FROM slots WHERE n NOT IN (SELECT slot FROM quick_paste WHERE slot IS NOT NULL) ORDER BY n LIMIT 1`).Scan(&slot)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("All 9 slots are full. Clear search and unpin a clip first.")
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO quick_paste(clip_id,slot) VALUES(?,?)
+		ON CONFLICT(clip_id) DO UPDATE SET slot=excluded.slot`, clip.ID, slot); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RecordQuickPaste updates the rank of the revision successfully copied.
+func (a *App) RecordQuickPaste(clip QuickPasteClip) error {
+	_, err := a.db.Exec(`INSERT INTO quick_paste(clip_id,uses,last_used)
+		SELECT id,1,unixepoch() FROM clips WHERE id=? AND content_hash=?
+		ON CONFLICT(clip_id) DO UPDATE SET uses=uses+1,last_used=excluded.last_used`, clip.ID, clip.Hash)
+	return err
+}
+
+// QuickPastePayload prepares a leased path or bounded clipboard data. Never
+// return these bytes to the webview. Recheck after a potentially slow export.
+func (a *App) QuickPastePayload(ctx context.Context, clip QuickPasteClip) ([]byte, string, error) {
+	if clip.Mode == "file" {
+		if err := clip.read(ctx, a.db, nil, 0); err != nil {
+			return nil, "", err
+		}
+		item, err := a.PrepareClipTransferItem(clip.ID, "clipboard_file")
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, item.AbsPath, clip.read(ctx, a.db, nil, 0)
+	}
+	var data []byte
+	limit := maxEditableTextBytes
+	if clip.Mode == "image" {
+		limit = thumbMaxSourceBytes
+	}
+	if err := clip.read(ctx, a.db, &data, limit); err != nil {
+		return nil, "", err
+	}
+	if clip.Mode == "image" {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || !withinDecodeBudget(cfg) {
+			return nil, "", errors.New("Image cannot be decoded safely. Copy it as a file from the gallery.")
+		}
+	}
+	return data, "", nil
+}
+
+// QuickPasteThumbnail reuses the gallery cache. Even a passthrough original
+// is size checked and downscaled before it crosses the native panel bridge.
+func (a *App) QuickPasteThumbnail(ctx context.Context, clip QuickPasteClip) string {
+	if a.thumbCache == nil || clip.Mode != "image" || !isContentHash(clip.Hash) {
+		return ""
+	}
+	if err := clip.read(ctx, a.db, nil, 0); err != nil {
+		return ""
+	}
+	entry, hash, err := a.thumbCache.ensure(ctx, clip.ID, clip.Hash)
+	if err != nil || hash != clip.Hash {
+		return ""
+	}
+	var data []byte
+	if entry.original {
+		if clip.read(ctx, a.db, &data, 2<<20) != nil {
+			return ""
+		}
+	} else {
+		f, err := os.Open(entry.path)
+		if err != nil {
+			return ""
+		}
+		defer f.Close()
+		data, err = io.ReadAll(io.LimitReader(f, 2<<20))
+		if err != nil {
+			return ""
+		}
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width > 2048 || cfg.Height > 2048 || ctx.Err() != nil {
+		return ""
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return ""
+	}
+	var out bytes.Buffer
+	if png.Encode(&out, scaleToFit(src, 80)) != nil {
+		return ""
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(out.Bytes())
+}

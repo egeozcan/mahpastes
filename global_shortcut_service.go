@@ -31,13 +31,14 @@ const recordingPauseLimit = time.Minute
 const maxCaptureDetail = 300
 
 // GlobalShortcutService exposes the system-wide shortcuts (save the
-// clipboard, save it and edit it) to the settings, and turns a press into an
+// clipboard, save it and edit it, Quick Paste) to the settings, and turns a press into an
 // open request, the path `mahpastes --paste-clipboard` takes too. It is
 // constructed before wails.Run, as every bound service must be, and started
 // from OnStartup.
 type GlobalShortcutService struct {
-	dataDir string
-	submit  func(openrequest.Request)
+	dataDir    string
+	submit     func(openrequest.Request)
+	quickPaste func()
 
 	mu          sync.Mutex
 	manager     *globalshortcut.Manager
@@ -135,6 +136,12 @@ func (s *GlobalShortcutService) setEmitter(emit func(name string, data ...any)) 
 // window forward: the point is to stay in the application being used.
 // Saving to edit does, since the editor is where it leads.
 func (s *GlobalShortcutService) pressed(a globalshortcut.Action) {
+	if a == globalshortcut.ActionQuickPaste {
+		if s.quickPaste != nil {
+			s.quickPaste()
+		}
+		return
+	}
 	if s.submit == nil {
 		return
 	}

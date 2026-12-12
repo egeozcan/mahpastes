@@ -179,6 +179,8 @@ func main() {
 	notificationService := NewNotificationService(core)
 	appInfoService := NewAppInfoService(core)
 	globalShortcutService := NewGlobalShortcutService(dataDir, desktopApp.submitOpenRequest)
+	quickPasteService := newQuickPasteService(core, headless)
+	globalShortcutService.quickPaste = func() { quickPasteService.toggle(true) }
 	menuEvents := &menuEmitter{}
 
 	core.SetClipboardService(clipboardService)
@@ -199,6 +201,7 @@ func main() {
 		notificationService,
 		appInfoService,
 		globalShortcutService,
+		quickPasteService,
 	}
 	if selfTest != nil {
 		// Presence of this binding is how the frontend detects self-test mode.
@@ -339,6 +342,7 @@ func main() {
 				appInfoService.start(ctx, bridge)
 			}
 			if !generatingBindings && !selfTestWorker {
+				quickPasteService.bridge = bridge
 				globalShortcutService.setEmitter(coreBridge.Emit)
 				// Headless runs (e2e starts several instances at once) must not
 				// grab keys system-wide; they get a registrar that accepts every
@@ -381,6 +385,7 @@ func main() {
 			}
 			appInfoService.stop()
 			globalShortcutService.stop()
+			quickPasteService.stop()
 			notificationService.stop()
 			fileProviderService.stop()
 			core.Shutdown(ctx)

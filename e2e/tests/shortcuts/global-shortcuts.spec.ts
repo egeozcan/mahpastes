@@ -39,13 +39,13 @@ function display(combo: string, platform: string): string {
 }
 
 test.describe('Global shortcut settings', () => {
-  test('lists both actions with their defaults', async ({ app }) => {
+  test('lists all actions with their defaults', async ({ app }) => {
     const settings = await getSettings(app);
     expect(settings.supported).toBe(true);
     await app.openSettingsModal();
 
     await expect(app.page.locator(gs.section)).toBeVisible();
-    for (const id of ['capture', 'capture_edit']) {
+    for (const id of ['capture', 'capture_edit', 'quick_paste']) {
       const sc = settings.shortcuts.find(s => s.id === id)!;
       expect(sc.combo).toBe(sc.default_combo);
       await expect(app.page.locator(gs.badge(id))).toHaveText(display(sc.default_combo, settings.platform));

@@ -71,7 +71,7 @@ func TestGlobalShortcutsStartWithTheDefaults(t *testing.T) {
 	if err != nil || !settings.Supported {
 		t.Fatalf("settings = %+v, err %v", settings, err)
 	}
-	if len(settings.Shortcuts) != 2 {
+	if len(settings.Shortcuts) != 3 {
 		t.Fatalf("shortcuts = %+v", settings.Shortcuts)
 	}
 	for _, sc := range settings.Shortcuts {
@@ -148,7 +148,7 @@ func TestSetGlobalShortcutPersistsOnlyWhatWorks(t *testing.T) {
 	if sc := settings.Shortcuts[1]; sc.Combo != "" || sc.Active {
 		t.Fatalf("restored capture_edit = %+v, want none", sc)
 	}
-	if len(reg2.active) != 1 {
+	if len(reg2.active) != 2 {
 		t.Fatalf("registered %v", reg2.active)
 	}
 }
@@ -224,8 +224,8 @@ func TestPauseForRecordingReleasesTheShortcuts(t *testing.T) {
 	reg.mu.Lock()
 	n = len(reg.active)
 	reg.mu.Unlock()
-	if n != 2 {
-		t.Fatalf("resumed with %d registered, want 2", n)
+	if n != 3 {
+		t.Fatalf("resumed with %d registered, want 3", n)
 	}
 	// A save while paused registers the new combination and gives back the other.
 	s.PauseForRecording(true)
@@ -234,4 +234,33 @@ func TestPauseForRecordingReleasesTheShortcuts(t *testing.T) {
 	}
 	reg.press(t, "ctrl+alt+shift+super+f6")
 	reg.press(t, defaultCombo(globalshortcut.ActionCaptureEdit))
+}
+
+func TestQuickPasteShortcutDoesNotCapture(t *testing.T) {
+	s, got, _ := newTestShortcutService(t)
+	opened := make(chan bool, 1)
+	s.quickPaste = func() { opened <- true }
+	reg := newTestRegistrar()
+	s.start(reg, nil)
+	reg.press(t, defaultCombo(globalshortcut.ActionQuickPaste))
+	select {
+	case <-opened:
+	case r := <-got:
+		t.Fatalf("unexpected capture: %+v", r)
+	case <-time.After(time.Second):
+		t.Fatal("picker did not open")
+	}
+}
+
+func TestQuickPasteDoesNotStealExistingBinding(t *testing.T) {
+	s, _, _ := newTestShortcutService(t)
+	key := defaultCombo(globalshortcut.ActionQuickPaste)
+	if err := s.savePref("capture", key); err != nil {
+		t.Fatal(err)
+	}
+	s.start(newTestRegistrar(), nil)
+	st, _ := s.GetGlobalShortcuts()
+	if !st.Shortcuts[0].Active || st.Shortcuts[2].Active || st.Shortcuts[2].Error == "" {
+		t.Fatalf("unexpected bindings: %+v", st)
+	}
 }

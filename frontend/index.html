@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="dist/output.css">
     <link rel="stylesheet" href="css/main.css">
     <link rel="stylesheet" href="css/modals.css">
+    <link rel="stylesheet" href="css/quick-paste.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -1737,12 +1738,13 @@
                         Global Shortcuts
                     </h3>
                     <p class="text-[11px] text-stone-500 mb-3" data-testid="global-shortcuts-intro">
-                        Save what is on the clipboard while you work in any other app. Click a key badge and press the new combination to change it.
+                        Save the clipboard or find a clip from any app. Click a key badge and press the new combination to change it.
                     </p>
                     <div id="global-shortcuts-list" data-testid="global-shortcuts-list">
                         <!-- Rendered by global-shortcuts-settings.js -->
                     </div>
                     <p id="global-shortcuts-unsupported" class="hidden text-[11px] text-stone-600" data-testid="global-shortcuts-unsupported"></p>
+                    <button type="button" class="mt-2 border border-stone-200 hover:bg-stone-100 text-stone-600 text-xs font-medium py-2 px-3 rounded-md transition-colors" id="try-quick-paste">Try Quick Paste</button>
                     <p id="global-shortcuts-note" class="text-[11px] text-stone-400 mt-2" data-testid="global-shortcuts-note"></p>
                 </div>
                 <!-- Pasted File Paths (desktop-only: the server cannot see the viewer's filesystem) -->
@@ -2744,6 +2746,7 @@
     <script src="js/paste-rich.js"></script>
     <script src="js/wails-api.js"></script>
     <script src="js/roving-tabindex.js"></script>
+    <script src="js/quick-paste.js"></script>
     <script src="js/shortcuts.js"></script>
     <script src="js/plugin-icons.js"></script>
     <script src="js/plugin-search-field.js"></script>

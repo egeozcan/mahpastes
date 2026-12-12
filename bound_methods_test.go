@@ -27,6 +27,7 @@ var boundServiceTypes = []interface{}{
 	&NotificationService{},
 	&AppInfoService{},
 	&GlobalShortcutService{},
+	&QuickPasteService{},
 	&SelfTestService{},
 }
 

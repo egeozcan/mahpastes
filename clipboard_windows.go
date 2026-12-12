@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -25,7 +26,7 @@ const (
 		`[System.Windows.Forms.Clipboard]::SetFileDropList($list)`
 	imageCopyScript = `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; ` +
 		`$img = [System.Drawing.Image]::FromFile([Environment]::GetEnvironmentVariable('` + clipboardPathEnvPrefix + `0')); ` +
-		`[System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()`
+		`[System.Windows.Forms.Clipboard]::SetImage($img)`
 )
 
 // clipboardScriptEnv is the environment for a clipboard script: this
@@ -46,18 +47,55 @@ func clipboardScriptEnv(paths []string) []string {
 // runClipboardScript runs one of the constant scripts with paths in its
 // environment.
 func runClipboardScript(script string, paths []string) error {
+	_, err := runClipboardWriter(script, paths, false)
+	return err
+}
+
+// Only Quick Paste needs an ownership token. Read it in the publishing
+// process immediately after SetImage/SetFileDropList, before cleanup or
+// process exit. If the owner changed, report zero and never dispatch Ctrl+V.
+const clipboardRevisionSetup = `Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+public static class ClipboardStamp {
+    [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    public static uint Read(uint self) {
+        uint seq = GetClipboardSequenceNumber(), pid;
+        GetWindowThreadProcessId(GetClipboardOwner(), out pid);
+        return pid == self && seq == GetClipboardSequenceNumber() ? seq : 0;
+    }
+}'; `
+
+func runClipboardWriter(script string, paths []string, stamp bool) (uint64, error) {
 	for _, p := range paths {
 		// An environment value ends at a NUL; no Windows path contains one.
 		if p == "" || strings.ContainsRune(p, 0) {
-			return fmt.Errorf("invalid path %q", p)
+			return 0, fmt.Errorf("invalid path %q", p)
 		}
 	}
-	cmd := hiddenCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
-	cmd.Env = clipboardScriptEnv(paths)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("powershell failed: %w: %s", err, string(out))
+	image := script == imageCopyScript
+	if stamp {
+		script = clipboardRevisionSetup + script + "; [ClipboardStamp]::Read($PID)"
 	}
-	return nil
+	if image {
+		script += "; $img.Dispose()"
+	}
+	cmd := hiddenCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script)
+	cmd.Env = clipboardScriptEnv(paths)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return 0, fmt.Errorf("powershell failed: %w: %s", err, string(out))
+	}
+	if !stamp {
+		return 0, nil
+	}
+	seq, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 32)
+	if err != nil {
+		return 0, nil
+	} // No reliable stamp. Leave the copy for manual paste.
+	return seq, nil
 }
 
 // copyFilesToClipboard places file references on the Windows clipboard via PowerShell.
@@ -72,22 +110,27 @@ func copyFilesToClipboard(paths []string) error {
 // Uses System.Drawing to load the image and System.Windows.Forms.Clipboard.SetImage
 // instead of golang.design/x/clipboard which has broken CF_DIBV5 conversion.
 func copyImageToClipboard(pngData []byte) error {
+	_, err := writeWindowsImage(pngData, false)
+	return err
+}
+
+func writeWindowsImage(pngData []byte, stamp bool) (uint64, error) {
 	if len(pngData) == 0 {
-		return fmt.Errorf("no image data provided")
+		return 0, fmt.Errorf("no image data provided")
 	}
 
 	tmpFile, err := os.CreateTemp("", "mahpastes-clip-*.png")
 	if err != nil {
-		return fmt.Errorf("failed to create temp file: %w", err)
+		return 0, fmt.Errorf("failed to create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
 
 	if _, err := tmpFile.Write(pngData); err != nil {
 		tmpFile.Close()
-		return fmt.Errorf("failed to write temp file: %w", err)
+		return 0, fmt.Errorf("failed to write temp file: %w", err)
 	}
 	tmpFile.Close()
 
-	return runClipboardScript(imageCopyScript, []string{tmpPath})
+	return runClipboardWriter(imageCopyScript, []string{tmpPath}, stamp)
 }

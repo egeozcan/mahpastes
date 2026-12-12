@@ -120,3 +120,9 @@ func darwinKeyCode(key string) (uint32, bool) {
 	code, ok := ansiKeyCodes[key]
 	return code, ok
 }
+
+// PasteKeyCode resolves V on the current keyboard layout for Quick Paste.
+func PasteKeyCode() uint32 {
+	key, _ := darwinKeyCode("v")
+	return uint32(key)
+}
