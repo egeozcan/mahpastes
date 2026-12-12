@@ -76,6 +76,32 @@ test.describe('Bulk Selection', () => {
   });
 
   test.describe('Select All', () => {
+    test('updating the toolbar does not search the gallery for each selected clip', async ({ app }) => {
+      const paths = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+        createTempFile(generateTestText(`bulk-item-${i}`), 'txt')));
+      await app.uploadFiles(paths);
+      await app.expectClipCount(paths.length);
+      await app.selectAll();
+      expect(await app.getSelectedCount()).toBe(paths.length);
+
+      const lookups = await app.page.evaluate(() => {
+        const gallery = document.getElementById('gallery')!;
+        const query = gallery.querySelector;
+        let calls = 0;
+        gallery.querySelector = function (this: HTMLElement, selector: string) {
+          calls++;
+          return query.call(this, selector);
+        } as typeof query;
+        try {
+          (window as any).updateBulkToolbar();
+          return calls;
+        } finally {
+          gallery.querySelector = query;
+        }
+      });
+      expect(lookups).toBeLessThan(3);
+    });
+
     test('should select all clips with select all checkbox', async ({ app }) => {
       const files = await Promise.all([
         createTempFile(generateTestImage(50, 50, [255, 0, 0]), 'png'),

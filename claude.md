@@ -694,9 +694,9 @@ and types.
   **Session-only on purpose**: a sticky global reveal would undo the point of
   hiding tags, so it is off at every launch.
 
-Deep search calls `App.SearchClips` (`internal/app/app.go`), which layers a
-`clipSearchSpec` onto the same `getClipsInternal` machinery as `GetClips` — one
-filter/hidden/archive/expiry code path, so results cannot drift from the listing.
+The gallery requests search mode through `ListClipsPage` (`internal/app/app.go`).
+It shares `clipSearchSpec` and the listing query with `App.SearchClips`, so tag,
+archive and expiry filters behave the same in both paths.
 `loadClips` sets `setGalleryShowsSearchResults(true)` for that render and
 `applySearchFilter` then leaves the cards alone: the database already applied the
 query, including content matches the DOM has no way to express. Keystrokes are
@@ -821,11 +821,13 @@ that row's whole overflow chain. Listing queries read clips through one
 covering index, `clipListingIndex` (`idx_clips_listing`, `database.go`), and
 name it with `INDEXED BY`: after `ANALYZE` (the Compact maintenance action) on
 a library where almost nothing is archived, the planner otherwise picks a table
-scan, since it cannot see the blobs. One index serves every sort order — the
-page query counts its whole filtered set (`COUNT(*) OVER ()`) anyway.
-`clipPageSQL`'s inner derived table filters off the index and returns every
-non-blob column the page shows (`LENGTH(data)` included); its outer join to
-`clips` is for the text preview alone. The counts (`countClipsSQL`), folder card
+scan, since it cannot see the blobs. The same index serves all sort orders.
+`clipPageSQL` uses a `NOT MATERIALIZED` CTE to keep the page and its scalar
+count on one snapshot. The default order follows the index up to the page
+limit. Searches, active tag filters and the untagged view use `COUNT(*) OVER ()`
+to apply the filter once. Unpaged calls skip the count. The CTE returns every
+non-blob column the page shows, including `LENGTH(data)`. Its outer join to
+`clips` supplies the text preview alone. The counts (`countClipsSQL`), folder card
 counts (`descendantClipCountsSQL`), the hidden-clip note, the plain REST
 listings (`legacyClipListSQL`) and filename lookups (`clipFilenameIndex`:
 Markdown references, `findClipsByFilenameSQL`) follow the same rule; filter by

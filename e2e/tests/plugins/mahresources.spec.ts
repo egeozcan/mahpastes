@@ -25,7 +25,7 @@ interface RecordedRequest {
 
 let recorded: RecordedRequest[];
 let uploadStatus: number;
-let uploadResponseBody: Record<string, unknown>;
+let uploadResponseBody: { id: number }[];
 
 let server: http.Server;
 let serverPort = 0;

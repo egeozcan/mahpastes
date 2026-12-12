@@ -245,12 +245,13 @@ async function getThumbnailUrl(clip) {
 }
 
 function getVisibleMediaClips() {
-    return Array.from(gallery.querySelectorAll(':scope > li[data-id]'))
-        .filter(card => card.style.display !== 'none' && card.getClientRects().length > 0)
-        .map(card => renderedClipsById.get(Number(card.dataset.id)))
-        .filter(clip => clip && (
-            clip.content_type.startsWith('image/') || clip.content_type.startsWith('video/')
-        ));
+    const media = [];
+    for (const card of gallery.querySelectorAll(':scope > li[data-id]')) {
+        const clip = renderedClipsById.get(Number(card.dataset.id));
+        if (!clip || !(clip.content_type.startsWith('image/') || clip.content_type.startsWith('video/'))) continue;
+        if (card.style.display !== 'none' && card.getClientRects().length > 0) media.push(clip);
+    }
+    return media;
 }
 
 // Track last checked checkbox for shift-click range selection
@@ -330,28 +331,21 @@ async function loadPluginUIActions({ retry = true } = {}) {
     return pluginUIActions;
 }
 
+// The map holds the same clip objects as the cards, including in-place
+// edits. Looking up each selected card in the DOM made Select All quadratic.
 function getApplicableBulkPluginActions() {
-    const selectedClips = Array.from(selectedIds).map(id => {
-        const card = gallery.querySelector(`li[data-id="${id}"]`);
-        return card ? {
-            content_type: card.dataset.type || '',
-            size: Number(card.dataset.size) || 0,
-        } : null;
-    }).filter(Boolean);
+    const actions = pluginUIActions?.bulk_actions;
+    if (!actions?.length || selectedIds.size === 0) return [];
+    const clips = Array.from(selectedIds, id => renderedClipsById.get(id));
+    return actions.filter(action => clips.every(clip => clip && shouldShowPluginAction(action, clip)));
+}
 
-    return (pluginUIActions?.bulk_actions || []).filter(action =>
-        selectedClips.length > 0
-        && selectedClips.length === selectedIds.size
-        && selectedClips.every(clip => shouldShowPluginAction(action, clip))
-    );
+function selectedClipIsImage(id) {
+    return renderedClipsById.get(id)?.content_type?.toLowerCase().startsWith('image/');
 }
 
 function canCompareBulkSelection() {
-    if (selectedIds.size !== 2) return false;
-    return Array.from(selectedIds).every(id => {
-        const card = gallery.querySelector(`li[data-id="${id}"]`);
-        return card && card.dataset.type.startsWith('image/');
-    });
+    return selectedIds.size === 2 && Array.from(selectedIds).every(selectedClipIsImage);
 }
 
 // Is any selected clip an image? Then the "more" menu shows, with Compare in
@@ -360,10 +354,10 @@ function canCompareBulkSelection() {
 // selected. It stays in the menu, not on the toolbar: the toolbar has a width
 // budget on narrow windows.)
 function anySelectedImage() {
-    return Array.from(selectedIds).some(id => {
-        const card = gallery.querySelector(`li[data-id="${id}"]`);
-        return card && (card.dataset.type || '').startsWith('image/');
-    });
+    for (const id of selectedIds) {
+        if (selectedClipIsImage(id)) return true;
+    }
+    return false;
 }
 
 function updateBulkMoreButton() {
@@ -445,10 +439,10 @@ function openBulkMoreMenu(anchor) {
 // bulk actions as a context menu instead of the single-clip one.
 
 function anySelectedClipExpiring() {
-    return Array.from(selectedIds).some(id => {
-        const card = gallery.querySelector(`li[data-id="${id}"]`);
-        return !!(card && card.dataset.expiresAt);
-    });
+    for (const id of selectedIds) {
+        if (renderedClipsById.get(id)?.expires_at) return true;
+    }
+    return false;
 }
 
 function buildBulkMenuItemList(pluginActions) {
@@ -2120,15 +2114,7 @@ function updateBulkToolbar() {
         // Show "Clear Expiry" if any selected clip has expiration
         const bulkCancelExpiryBtn = document.getElementById('bulk-cancel-expiry-btn');
         if (bulkCancelExpiryBtn) {
-            const anyExpiring = Array.from(selectedIds).some(id => {
-                const card = gallery.querySelector(`li[data-id="${id}"]`);
-                return card && card.dataset.expiresAt;
-            });
-            if (anyExpiring) {
-                bulkCancelExpiryBtn.classList.remove('hidden');
-            } else {
-                bulkCancelExpiryBtn.classList.add('hidden');
-            }
+            bulkCancelExpiryBtn.classList.toggle('hidden', !anySelectedClipExpiring());
         }
 
         // Initialize or update roving tabindex for bulk toolbar buttons

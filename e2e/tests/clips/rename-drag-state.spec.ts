@@ -1,4 +1,4 @@
-import { test, expect } from '../../fixtures/test-fixtures';
+import { test, expect, type AppHelper } from '../../fixtures/test-fixtures';
 import { selectors } from '../../helpers/selectors';
 
 /**
@@ -8,16 +8,18 @@ import { selectors } from '../../helpers/selectors';
  * (the DownloadURL payload names the file).
  */
 
-async function seedTextClip(app: any, name: string): Promise<number> {
-  const id = await app.page.evaluate(async (name: string) => {
+async function seedTextClip(app: AppHelper, name: string): Promise<number> {
+  await app.page.evaluate(async (name: string) => {
     const files = [{ name, content_type: 'text/plain', data: btoa(`rename drag ${name}`) }];
     // @ts-ignore - Wails runtime
     await window.go.main.App.UploadFiles(files, 0, 0);
     // @ts-ignore
     await loadClips();
-    const card = document.querySelector(`#gallery > li[data-filename="${name}"]`) as HTMLElement | null;
-    return card ? Number(card.dataset.id) : 0;
   }, name);
+  // An event-driven reload can supersede the explicit load. Wait for the
+  // winning render to actually publish this card before reading its ID.
+  const card = app.page.locator(selectors.gallery.clipCardByName(name));
+  const id = Number(await card.getAttribute('data-id'));
   expect(id).toBeGreaterThan(0);
   return id;
 }
@@ -77,18 +79,23 @@ test.describe('Rename patch and drag-out state', () => {
       const original = service.PrepareClipForTransfer;
       let release: () => void = () => {};
       const gate = new Promise<void>((r) => { release = r; });
+      let prepared!: (filename: string) => void;
+      const firstFilename = new Promise<string>(resolve => { prepared = resolve; });
       let calls = 0;
       service.PrepareClipForTransfer = async (req: any) => {
-        calls++;
+        const first = ++calls === 1;
         const item = await original.call(service, req);
-        if (calls === 1) await gate;
+        if (first) {
+          prepared(item.filename);
+          await gate;
+        }
         return item;
       };
       try {
         // @ts-ignore
         const pending = window.__testHelpers.prepareDragForTest(id);
-        // Let the first call read the clip under its old name.
-        await new Promise((r) => setTimeout(r, 200));
+        // The rename must land after the old result is ready but before it returns.
+        const before = await Promise.race([firstFilename, pending.then(() => null)]);
         // @ts-ignore
         await window.go.main.App.RenameClip(id, 'flight-after.txt');
         // @ts-ignore
@@ -97,12 +104,14 @@ test.describe('Rename patch and drag-out state', () => {
         const item = await pending;
         // @ts-ignore
         const cached = window.__testHelpers.getPreparedDragItemForTest(id);
-        return { returned: item?.filename, cached: cached ? cached.filename : null, calls };
+        return { before, returned: item?.filename, cached: cached ? cached.filename : null, calls };
       } finally {
+        release();
         service.PrepareClipForTransfer = original;
       }
     }, id);
 
+    expect(result.before).toBe('flight-before.txt');
     expect(result.returned).toBe('flight-after.txt');
     expect(result.cached).toBe('flight-after.txt');
     expect(result.calls).toBe(2);

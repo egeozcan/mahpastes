@@ -68,6 +68,61 @@ func clipsColumnsReadPastBlob(t *testing.T, db *sql.DB, query string, args ...in
 	return past
 }
 
+func listingPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(plan, "\n")
+}
+
+// A cleanup tick should not follow the data blob of every clip with a
+// future expiry just to find out that nothing needs deleting.
+func TestExpirySweepUsesCoveringIndex(t *testing.T) {
+	a := recordingLibrary(t)
+	plan := listingPlan(t, a.db, deleteExpiredClipsSQL)
+	if !strings.Contains(plan, "COVERING INDEX "+clipListingIndex) {
+		t.Errorf("expected an index-only expiry scan:\n%s", plan)
+	}
+}
+
+// Both the folder counts and the tag filters should start with the requested
+// tags. Looking up the tags of every clip for every folder scales as the
+// product of the number of clips and the number of folders.
+func TestGalleryTagAccessPaths(t *testing.T) {
+	t.Setenv("MAHPASTES_DATA_DIR", t.TempDir())
+	db, err := initDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &App{db: db}
+	ids := insertTagNames(t, a, "work", "work/sub", "hidden", "hidden/sub")
+	q := a.buildClipListQuery(false, []int64{ids["work"]}, []int64{ids["hidden"]}, "", "", true, nil, false)
+	plan := listingPlan(t, db, countClipsSQL(q.where), q.args...)
+	if strings.Count(plan, "idx_clip_tags_tag") < 2 || strings.Contains(plan, "CORRELATED") {
+		t.Errorf("expected tag-first lookups for both filters:\n%s", plan)
+	}
+	plan = listingPlan(t, db, descendantClipCountsSQL(2), ids["work"], ids["hidden"], 0)
+	if !strings.Contains(plan, "idx_clip_tags_tag") || !strings.Contains(plan, "name>? AND name<?") {
+		t.Errorf("expected indexed subtree and tag membership lookups:\n%s", plan)
+	}
+}
+
 // Every clips column but id and content_type sits after the data blob, so a
 // listing that sorts or filters on them through the table reads every clip's
 // bytes. The page query's inner, filtering pass must run off a covering index
@@ -79,21 +134,10 @@ func TestClipListingUsesCoveringIndex(t *testing.T) {
 	for _, sortField := range []string{"created", "name", "type", "size"} {
 		for _, dir := range []string{"desc", "asc"} {
 			q := a.buildClipListQuery(false, nil, nil, sortField, dir, true, nil, false)
-			rows, err := a.db.Query("EXPLAIN QUERY PLAN "+clipPageSQL(q, 0, 50), q.args...)
-			if err != nil {
-				t.Fatal(err)
+			joined := listingPlan(t, a.db, clipPageSQL(q, 0, 50), q.args...)
+			if sortField == "created" && strings.Contains(joined, "TEMP B-TREE FOR ORDER BY") {
+				t.Errorf("created %s: should page in index order without a sort:\n%s", dir, joined)
 			}
-			var plan []string
-			for rows.Next() {
-				var id, parent, notused int
-				var detail string
-				if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
-					t.Fatal(err)
-				}
-				plan = append(plan, detail)
-			}
-			rows.Close()
-			joined := strings.Join(plan, "\n")
 			if !strings.Contains(joined, "COVERING INDEX "+clipListingIndex) {
 				t.Errorf("sort %s %s: listing does not use a covering index:\n%s", sortField, dir, joined)
 			}
@@ -244,16 +288,17 @@ func TestClipSideQueriesNeverReadPastBlob(t *testing.T) {
 	a, cleanup := setupTestApp(t)
 	defer cleanup()
 
-	where := "c.is_archived = ? AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)" +
-		" AND EXISTS (SELECT 1 FROM clip_tags ct WHERE ct.clip_id = c.id AND ct.tag_id IN (?))"
+	scope := clipFilterScope{effectiveHidden: []int64{3}}
+	conditions, args := scope.conditions(false, true)
+	where := strings.Join(conditions, " AND ")
 	queries := []struct {
 		name string
 		sql  string
 		args []interface{}
 	}{
 		{"descendant counts", descendantClipCountsSQL(2), []interface{}{1, 2, 0}},
-		{"hidden count", hiddenClipCountSQL(where), []interface{}{0, 3}},
-		{"hidden tag names", hiddenClipTagsSQL(where, "?"), []interface{}{0, 3, 3}},
+		{"hidden count", hiddenClipCountSQL(where), args},
+		{"hidden tag names", hiddenClipTagsSQL(where, "?"), append(args, 3)},
 		{"markdown untagged", markdownUntaggedCandidatesSQL, []interface{}{"a.png", 9}},
 		{"markdown tagged", markdownTaggedCandidatesSQL, []interface{}{"docs", "a.png", 9}},
 		{"filename match untagged", findClipsByFilenameSQL("?, ?", false), []interface{}{"a.png", "b.png"}},

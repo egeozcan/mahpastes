@@ -65,20 +65,17 @@ func servedInSubtree(served []ServeInfo, name string) string {
 	return ""
 }
 
-// underTagSQL is a SQL condition that col names a tag strictly under a tag
-// path; bind that path to both of its placeholders. It replaces
-// `col LIKE path || '/%'`, which SQLite evaluates with ASCII case folded and
-// with _ and % in the path as wildcards: a rename, merge, filter or key scope
-// on "my_tag" also reached "my-tag/…", "myXtag/…" and "MY_TAG/…". substr and
-// length both count characters for text, so the comparison is exact.
+// underTagSQL matches strict descendants. Bind the same parent to both
+// placeholders. In SQLite's binary text order '0' immediately follows '/',
+// so [parent+'/', parent+'0') is exactly the slash-prefixed subtree. This
+// lets SQLite seek in the name index while keeping case, % and _ literal.
 func underTagSQL(col string) string {
-	return "substr(" + col + ", 1, length(?) + 1) = ? || '/'"
+	return underTagColSQL(col, "?")
 }
 
-// underTagColSQL is underTagSQL with the parent path taken from another
-// column rather than a parameter.
+// underTagColSQL is underTagSQL with the parent taken from another column.
 func underTagColSQL(col, parentCol string) string {
-	return "substr(" + col + ", 1, length(" + parentCol + ") + 1) = " + parentCol + " || '/'"
+	return "(" + col + " >= " + parentCol + " || '/' AND " + col + " < " + parentCol + " || '0')"
 }
 
 // getTagDepth counts the number of "/" separators in a tag name.

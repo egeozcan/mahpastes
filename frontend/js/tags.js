@@ -76,15 +76,24 @@ function filterTagRows(listEl, query) {
     if (!listEl) return;
     const rows = Array.from(listEl.querySelectorAll('[data-tag-name]'));
     const q = (query || '').trim().toLowerCase();
-    const names = rows.map(row => row.dataset.tagName.toLowerCase());
-    const matched = names.filter(name => q === '' || name.includes(q));
+    // Collect ancestors once per matching path. Comparing every row
+    // with every match made even one keystroke quadratic on broad queries.
+    const visibleNames = new Set();
+    if (q) {
+        for (const row of rows) {
+            const name = row.dataset.tagName.toLowerCase();
+            if (!name.includes(q)) continue;
+            for (let path = name; path && !visibleNames.has(path); path = getParentTagName(path)) {
+                visibleNames.add(path);
+            }
+        }
+    }
     let shown = 0;
-    rows.forEach((row, i) => {
-        const name = names[i];
-        const visible = q === '' || name.includes(q) || matched.some(m => m.startsWith(name + '/'));
+    for (const row of rows) {
+        const visible = !q || visibleNames.has(row.dataset.tagName.toLowerCase());
         row.style.display = visible ? '' : 'none';
         if (visible) shown++;
-    });
+    }
     let empty = listEl.querySelector('[data-tag-filter-empty]');
     if (rows.length > 0 && shown === 0) {
         if (!empty) {
@@ -118,81 +127,76 @@ if (tagFilterSearch) {
     });
 }
 
+// Delegate the filter's events so each render creates only the rows.
+if (tagFilterList) {
+    tagFilterList.addEventListener('change', e => {
+        if (e.target.matches('input[type="checkbox"]')) {
+            toggleTagFilter(Number(e.target.closest('label').dataset.tagId));
+        }
+    });
+    const onMenu = e => {
+        if (e.type === 'keydown' && e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return;
+        const row = e.target.closest('label[data-tag-id]');
+        if (!row) return;
+        const anchor = e.type === 'click' ? e.target.closest('[data-tag-menu]') : row;
+        if (!anchor) return;
+        e.preventDefault(); // The button inside a label must not toggle the checkbox.
+        e.stopPropagation();
+        const tag = allTags.find(t => t.id === Number(row.dataset.tagId));
+        if (tag) openTagRowMenu(tag, anchor, getHiddenTags().includes(tag.id));
+    };
+    for (const event of ['click', 'keydown', 'contextmenu']) tagFilterList.addEventListener(event, onMenu);
+}
+
 function renderTagFilterDropdown() {
     if (!tagFilterList) return;
+    // Defer building the tree until first open. Once mounted, keep its
+    // rows in sync even when a rename dialog has closed the dropdown.
+    if (!tagFilterList.childElementCount && tagFilterDropdown.classList.contains('hidden')) return;
+    tagFilterRover?.destroy();
+    tagFilterRover = null;
     // A re-render (a tag created by a plugin, REST or a share) replaces every
     // row: remember which tag had focus and give it back afterwards.
     const focused = tagFilterList.contains(document.activeElement) ? document.activeElement : null;
     const focusedTagId = focused?.closest('label')?.dataset.tagId;
     const focusedCheckbox = focused?.matches('input[type="checkbox"]');
-    tagFilterList.innerHTML = '';
-
     if (allTags.length === 0) {
         tagFilterList.innerHTML = '<p class="text-stone-400 text-xs px-3 py-2">No tags yet. Add one from a clip\'s menu (Tags), or create a folder in folder mode.</p>';
         return;
     }
 
     const tree = buildTagTree(allTags);
-    const hiddenTagIds = getHiddenTags();
+    const hiddenTagIds = new Set(getHiddenTags());
+    const active = new Set(activeTagFilters);
+    const markup = [];
 
     function renderNode(node, depth, parentHidden) {
         const { tag, children } = node;
-        const isActive = activeTagFilters.includes(tag.id);
-        const isHidden = hiddenTagIds.includes(tag.id) || parentHidden;
+        const isActive = active.has(tag.id);
+        const isHidden = hiddenTagIds.has(tag.id) || parentHidden;
         const displayName = depth === 0 ? tag.name : getShortTagName(tag.name);
 
-        const item = document.createElement('label');
-        item.dataset.tagId = String(tag.id);
-        item.dataset.tagName = tag.name;
-        item.className = `flex items-center gap-2 py-1.5 hover:bg-stone-100 cursor-pointer transition-colors${isHidden ? ' opacity-50' : ''}`;
-        item.style.paddingLeft = `${12 + depth * 16}px`;
-        item.style.paddingRight = '12px';
-        item.innerHTML = `
+        const name = escapeHTML(tag.name);
+        markup.push(`<label data-tag-id="${Number(tag.id)}" data-tag-name="${name}"
+            class="flex items-center gap-2 py-1.5 hover:bg-stone-100 cursor-pointer transition-colors${isHidden ? ' opacity-50' : ''}"
+            style="padding-left:${12 + depth * 16}px; padding-right:12px">
             <input type="checkbox"
-                   data-testid="tag-checkbox-${escapeHTML(tag.name)}"
+                   data-testid="tag-checkbox-${name}"
                    class="rounded border-stone-300 text-stone-600 focus:ring-stone-500"
                    ${isActive ? 'checked' : ''}>
             <span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium text-white"
                   style="background-color: ${safeTagColor(tag.color)}">
                 ${escapeHTML(displayName)}
             </span>
-            ${isHidden ? '<svg class="w-3 h-3 text-stone-400 ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.878 9.878L3 3m6.878 6.878L21 21"/></svg>' : `<span class="text-stone-400 text-[10px] ml-auto">${tag.count}</span>`}
-            <button type="button" data-tag-menu data-testid="tag-row-menu-${escapeHTML(tag.name)}"
+            ${isHidden ? '<svg class="w-3 h-3 text-stone-400 ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.878 9.878L3 3m6.878 6.878L21 21"/></svg>' : `<span class="text-stone-400 text-[10px] ml-auto">${Number(tag.count)}</span>`}
+            <button type="button" data-tag-menu data-testid="tag-row-menu-${name}"
                 class="p-0.5 text-stone-400 hover:text-stone-600 hover:bg-stone-200 rounded transition-colors flex-shrink-0"
-                aria-label="Actions for tag ${escapeHTML(tag.name)}" aria-haspopup="true">
+                aria-label="Actions for tag ${name}" aria-haspopup="true">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.75a.75.75 0 110-1.5.75.75 0 010 1.5zM12 12.75a.75.75 0 110-1.5.75.75 0 010 1.5zM12 18.75a.75.75 0 110-1.5.75.75 0 010 1.5z" />
                 </svg>
             </button>
-        `;
-
-        item.querySelector('input').addEventListener('change', () => toggleTagFilter(tag.id));
-
-        // The row's actions (rename, move, hide, merge) on a visible button
-        // and on the keyboard's menu key, not only behind a right-click. The
-        // row is a <label>: the button must not toggle its checkbox.
-        const openRowMenu = (anchor) => openTagRowMenu(tag, anchor, hiddenTagIds.includes(tag.id));
-        item.querySelector('[data-tag-menu]').addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openRowMenu(e.currentTarget);
-        });
-        item.addEventListener('keydown', (e) => {
-            if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
-                e.preventDefault();
-                e.stopPropagation();
-                openRowMenu(item);
-            }
-        });
-
-        // Right-click → context menu with merge action.
-        item.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openRowMenu(item);
-        });
-
-        tagFilterList.appendChild(item);
+        </label>`);
 
         // Always render children — even for hidden parents, subtags should remain
         // accessible in the dropdown (they inherit the dimmed style).
@@ -204,11 +208,11 @@ function renderTagFilterDropdown() {
     for (const root of tree) {
         renderNode(root, 0, false);
     }
-    if (tagFilterSearch) filterTagRows(tagFilterList, tagFilterSearch.value);
+    tagFilterList.innerHTML = markup.join('');
+    if (tagFilterSearch?.value) filterTagRows(tagFilterList, tagFilterSearch.value);
 
     // Initialize roving tabindex for tag filter labels
-    if (tagFilterRover) tagFilterRover.destroy();
-    if (tagFilterList && tagFilterList.children.length > 0 && tagFilterList.querySelector('label')) {
+    if (tagFilterList.querySelector('label')) {
         tagFilterRover = RovingTabindex.create({
             container: tagFilterList,
             itemSelector: 'label',
@@ -264,7 +268,7 @@ function toggleTagFilter(tagId) {
                 }
                 updateActiveTagsDisplay();
                 renderTagFilterDropdown();
-                restoreTagFilterFocus(tagId);
+                syncTagFilterRow(tagId);
                 loadClips();
                 return;
             }
@@ -272,20 +276,18 @@ function toggleTagFilter(tagId) {
         activeTagFilters.splice(idx, 1);
     }
     updateActiveTagsDisplay();
-    renderTagFilterDropdown();
-    restoreTagFilterFocus(tagId);
+    // In normal mode only this row's check state changed. Preserve the
+    // rendered tree, search, scroll position and keyboard focus.
+    syncTagFilterRow(tagId);
     loadClips();
 }
 
-function restoreTagFilterFocus(tagId) {
+function syncTagFilterRow(tagId) {
     if (!tagFilterRover) return;
-    // Find the tag's name to locate its checkbox in the re-rendered list
-    const tag = allTags.find(t => t.id === tagId);
-    if (!tag) return;
-    const checkbox = tagFilterList.querySelector(`[data-testid="${CSS.escape(`tag-checkbox-${tag.name}`)}"]`);
-    if (!checkbox) return;
-    const label = checkbox.closest('label');
+    const label = tagFilterList.querySelector(`label[data-tag-id="${Number(tagId)}"]`);
     if (!label) return;
+    label.querySelector('input').checked = activeTagFilters.includes(tagId);
+    if (tagFilterDropdown.classList.contains('hidden')) return;
     const items = tagFilterRover.getItems();
     const idx = items.indexOf(label);
     if (idx >= 0) {
@@ -482,15 +484,9 @@ function openTagFilterDropdown() {
     if (typeof closeSortPopover === 'function') closeSortPopover();
     if (typeof closeSearchOptionsPopover === 'function') closeSearchOptionsPopover();
     tagFilterDropdown.classList.remove('hidden');
-    // Re-index rover now that items are visible, and focus first item
-    if (tagFilterRover) {
-        tagFilterRover.update();
-        const items = tagFilterRover.getItems();
-        if (items.length > 0) {
-            tagFilterRover.setActiveIndex(0);
-            items[0].focus();
-        }
-    }
+    if (!tagFilterList.childElementCount) renderTagFilterDropdown();
+    else tagFilterRover?.reset();
+    tagFilterRover?.getItems()[0]?.focus();
     if (tagFilterFocusTrapCleanup) tagFilterFocusTrapCleanup();
     tagFilterFocusTrapCleanup = trapFocus(tagFilterDropdown);
 }
@@ -923,7 +919,6 @@ function renderCardTags(card, tags) {
             e.stopPropagation();
             if (!activeTagFilters.includes(tag.id)) {
                 toggleTagFilter(tag.id);
-                renderTagFilterDropdown();
             }
         });
 

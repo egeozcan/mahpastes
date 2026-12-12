@@ -147,15 +147,25 @@ test.describe('Advanced Editor Tools', () => {
       expect(sideways.panX).toBe(down.panX - 30);
       expect(sideways.panY).toBe(down.panY);
 
-      // A fling cannot carry the image out of the frame: part of it stays in.
-      await wheel({ deltaY: 100000 });
-      await wheel({ deltaX: 100000 });
-      const inFrame = await app.page.evaluate((sel) => {
-        const r = (document.querySelector(sel) as HTMLElement).getBoundingClientRect();
-        const f = document.querySelector('.editor-canvas-container')!.getBoundingClientRect();
-        return r.right > f.left && r.left < f.right && r.bottom > f.top && r.top < f.bottom;
-      }, selectors.editor.canvas);
-      expect(inFrame).toBe(true);
+      // Hold the opening transition at its initial scale. A fling must
+      // leave part of the image reachable even before the dialog settles.
+      const style = await app.page.addStyleTag({
+        content: '.editor-backdrop.active .editor-container { transition: none; transform: scale(0.98); }',
+      });
+      try {
+        for (const delta of [100000, -100000]) {
+          await wheel({ deltaY: delta });
+          await wheel({ deltaX: delta });
+          const inFrame = await app.page.evaluate((sel) => {
+            const r = document.querySelector(sel)!.getBoundingClientRect();
+            const f = document.querySelector('.editor-canvas-container')!.getBoundingClientRect();
+            return r.right > f.left && r.left < f.right && r.bottom > f.top && r.top < f.bottom;
+          }, selectors.editor.canvas);
+          expect(inFrame).toBe(true);
+        }
+      } finally {
+        await style.evaluate(el => (el as HTMLStyleElement).remove());
+      }
     });
 
     test('should display zoom buttons', async ({ app }) => {

@@ -33,6 +33,7 @@ package app
 // replaced between the read and the delete.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -724,6 +725,7 @@ func (a *App) findImportDuplicates(hash string) ([]ImportDuplicate, error) {
 	}
 	defer rows.Close()
 
+	var ids []int64
 	for rows.Next() {
 		var d ImportDuplicate
 		var filename sql.NullString
@@ -733,14 +735,23 @@ func (a *App) findImportDuplicates(hash string) ([]ImportDuplicate, error) {
 		}
 		d.Filename = filename.String
 		d.IsArchived = archived.Bool
-		if tags, err := a.GetClipTags(d.ClipID); err == nil {
-			d.Tags = tags
-		} else {
-			d.Tags = []Tag{}
-		}
+		ids = append(ids, d.ClipID)
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	tags, err := a.getTagsForClips(context.Background(), ids)
+	if err != nil {
+		return out, err
+	}
+	for i := range out {
+		out[i].Tags = tags[out[i].ClipID]
+		if out[i].Tags == nil {
+			out[i].Tags = []Tag{}
+		}
+	}
+	return out, nil
 }
 
 // ImportApply executes a reviewed plan.

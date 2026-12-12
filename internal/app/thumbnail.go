@@ -32,10 +32,12 @@ import (
 	"image/png"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -883,14 +885,16 @@ func (c *ThumbnailCache) Prune(force bool) error {
 		byHash[name[:64]] = append(byHash[name[:64]], file{path, info.Size(), info.ModTime()})
 	}
 
+	hashes, err := liveCacheKeys(c.db,
+		"SELECT DISTINCT content_hash FROM clips INDEXED BY idx_clips_content_hash WHERE content_hash",
+		slices.Collect(maps.Keys(byHash)))
+	if err != nil {
+		return fmt.Errorf("check cached thumbnail hashes: %w", err)
+	}
 	var live []file
 	var total int64
 	for hash, files := range byHash {
-		ok, err := c.hashLive(hash)
-		if err != nil {
-			return err
-		}
-		if !ok {
+		if !hashes[hash] {
 			for _, f := range files {
 				_ = os.Remove(f.path)
 			}

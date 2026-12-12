@@ -533,6 +533,61 @@ func TestWatcherStopCancelsPendingImports(t *testing.T) {
 	expectLeftAlone(t, a, p, 0)
 }
 
+func TestWatcherScanAndLiveEventImportOnce(t *testing.T) {
+	a, cleanup := setupTestApp(t)
+	t.Cleanup(cleanup)
+	wm, _ := startTestWatcher(t, a)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shared.txt")
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	folder := addWatchDir(t, a, dir)
+	wm.mu.RLock()
+	gen := wm.gen
+	wm.mu.RUnlock()
+
+	// Hold the scan after commit, at the pre-delete writer check. This
+	// leaves the source visible when the live event finishes settling.
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var checks atomic.Int32
+	busy := func(p string, _ os.FileInfo) bool {
+		if p == path && checks.Add(1) == 2 {
+			close(entered)
+			<-resume
+		}
+		return false
+	}
+	testFileBusy.Store(&busy)
+	defer testFileBusy.Store(nil)
+	done := make(chan error, 1)
+	go func() { done <- wm.ProcessExistingFiles(folder.ID) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("scan returned before checking the source: %v", err)
+	case <-time.After(5 * time.Second):
+		close(resume)
+		t.Fatal("scan never reached the pre-delete check")
+	}
+	info, err := os.Stat(path)
+	if err == nil {
+		wm.processFile(gen, path, pinFileIdentity(info))
+	}
+	close(resume)
+	if scanErr := <-done; scanErr != nil || err != nil {
+		t.Fatalf("scan: %v, stat: %v", scanErr, err)
+	}
+	if n := watchClipCount(t, a); n != 1 {
+		t.Fatalf("one file produced %d clips", n)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("original still present: %v", err)
+	}
+	// A later file at the same path must still be imported.
+	expectImported(t, a, dir, "shared.txt")
+}
+
 func TestProcessExistingFilesSkipsPartialAndEmptyFiles(t *testing.T) {
 	shrinkWatchTimings(t, 0)
 	a, cleanup := setupTestApp(t)

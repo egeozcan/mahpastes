@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -775,6 +776,13 @@ func purgeRevokedAPIKeys(db *sql.DB) (int64, error) {
 	return rows, nil
 }
 
+// Find expired IDs in the covering index first. A table scan every minute
+// walks the blob of every clip with a future expiry while holding a write lock.
+const deleteExpiredClipsSQL = `DELETE FROM clips WHERE id IN (
+	SELECT id FROM clips INDEXED BY ` + clipListingIndex + `
+	WHERE expires_at <= CURRENT_TIMESTAMP
+) RETURNING id`
+
 // deleteExpiredClips deletes every expired clip and drops its temp files, as
 // the App's own delete paths do. An expired clip is often exactly the one that
 // should not linger — a short-lived secret handed out by link — and a large
@@ -782,7 +790,7 @@ func purgeRevokedAPIKeys(db *sql.DB) (int64, error) {
 // names the rows the DELETE took, so a clip that expires between a SELECT and
 // the DELETE cannot be missed.
 func deleteExpiredClips(db *sql.DB, store *TempClipStore) (int, error) {
-	rows, err := db.Query("DELETE FROM clips WHERE expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP RETURNING id")
+	rows, err := db.Query(deleteExpiredClipsSQL)
 	if err != nil {
 		return 0, err
 	}
@@ -873,6 +881,38 @@ func StartCleanupJob(ctx context.Context, db *sql.DB, store *TempClipStore, thum
 	}()
 }
 
+// liveCacheKeys checks only the IDs or hashes present on disk. Keep each
+// statement below SQLite's variable limit, and finish all reads before the
+// caller removes anything: a failed lookup must never be treated as an orphan.
+func liveCacheKeys[T int64 | string](db *sql.DB, query string, keys []T) (map[T]bool, error) {
+	live := make(map[T]bool, len(keys))
+	for chunk := range slices.Chunk(keys, 500) {
+		if db == nil {
+			return nil, errors.New("database is not initialized")
+		}
+		args := make([]any, len(chunk))
+		for i, key := range chunk {
+			args[i] = key
+		}
+		rows, err := db.Query(query+" IN ("+strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key T
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			live[key] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return live, nil
+}
+
 // clipListingIndex covers every non-blob column a gallery page shows. Every
 // clips column but id and content_type is stored after the data blob, and
 // reading a column past a blob walks the blob's whole overflow chain, so the
@@ -881,9 +921,8 @@ func StartCleanupJob(ctx context.Context, db *sql.DB, store *TempClipStore, thum
 // library where nearly every clip is unarchived the planner prefers a table
 // scan (it cannot see the blobs). LENGTH(data) is stored in the index too
 // (the record header holds it, but the table read would still be one page
-// per clip). One index serves every sort: the page query counts the whole
-// filtered set anyway (COUNT(*) OVER ()), so it scans every match whatever
-// the order and the sort is of small rows.
+// per clip). One index serves every sort and supplies the default created
+// order directly, so the common page query can stop at its limit.
 const clipListingIndex = "idx_clips_listing"
 
 // clipFilenameIndex serves exact-filename lookups (Markdown references,

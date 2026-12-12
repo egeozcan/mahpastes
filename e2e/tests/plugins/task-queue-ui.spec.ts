@@ -1,10 +1,10 @@
-import { test, expect } from '../../fixtures/test-fixtures';
+import { test, expect, type AppHelper } from '../../fixtures/test-fixtures';
 
 // The task panel printed a failure's reason twice, said "Click to expand"
 // under every error, and its failure indicator could only be cleared with a
 // button labelled "Clear completed".
 test.describe('Background task panel', () => {
-  async function seed(app: any, tasks: any[]) {
+  async function seed(app: AppHelper, tasks: any[]) {
     await app.page.evaluate((list) => {
       const w = window as any;
       // @ts-ignore - app globals

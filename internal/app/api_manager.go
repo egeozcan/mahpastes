@@ -1205,48 +1205,7 @@ func (am *APIManager) handleListClips(w http.ResponseWriter, r *http.Request) {
 			args = append([]interface{}{tagFilter}, args...)
 		}
 	}
-	countQuery, query := legacyClipListSQL(conditions)
-
-	var totalCount int
-	am.app.db.QueryRow(countQuery, args...).Scan(&totalCount)
-	fetchArgs := append(append([]interface{}{}, args...), limit, offset)
-	rows, err := am.app.db.Query(query, fetchArgs...)
-
-	if err != nil {
-		am.jsonError(w, http.StatusInternalServerError, "failed to query clips")
-		return
-	}
-	defer rows.Close()
-
-	clips := []apiClipResponse{}
-	for rows.Next() {
-		var c apiClipResponse
-		var filename sql.NullString
-		var isArchived int
-		var expiresAt sql.NullTime
-
-		if err := rows.Scan(&c.ID, &c.ContentType, &filename, &c.Size, &isArchived, &c.CreatedAt, &c.ContentHash, &expiresAt); err != nil {
-			continue
-		}
-		c.Filename = filename.String
-		c.IsArchived = isArchived == 1
-		if expiresAt.Valid {
-			c.ExpiresAt = &expiresAt.Time
-		}
-
-		c.Tags, _ = am.app.GetClipTags(c.ID)
-		if c.Tags == nil {
-			c.Tags = []Tag{}
-		}
-		clips = append(clips, c)
-	}
-
-	am.jsonOK(w, apiClipListResponse{
-		Clips:  clips,
-		Total:  totalCount,
-		Limit:  limit,
-		Offset: offset,
-	})
+	am.writeClipList(w, r, conditions, args, limit, offset)
 }
 
 // handleHiddenClipInfo reports how many clips the given filters would match if
@@ -3424,10 +3383,20 @@ func (am *APIManager) handleGetTagClips(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	countQuery, query := legacyClipListSQL([]string{"c.id IN (SELECT ct.clip_id FROM clip_tags ct WHERE ct.tag_id = ?)"})
-	var totalCount int
-	am.app.db.QueryRow(countQuery, tagID).Scan(&totalCount)
-	rows, err := am.app.db.Query(query, tagID, limit, offset)
+	am.writeClipList(w, r, []string{"c.id IN (SELECT clip_id FROM clip_tags WHERE tag_id = ?)"}, []any{tagID}, limit, offset)
+}
+
+// Both plain listings use the same page shape. Finish reading the page
+// before fetching its tags so the request needs only one pooled connection.
+func (am *APIManager) writeClipList(w http.ResponseWriter, r *http.Request, conditions []string, args []any, limit, offset int) {
+	ctx := r.Context()
+	countQuery, query := legacyClipListSQL(conditions)
+	var total int
+	if err := am.app.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+		am.jsonError(w, http.StatusInternalServerError, "failed to count clips")
+		return
+	}
+	rows, err := am.app.db.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
 		am.jsonError(w, http.StatusInternalServerError, "failed to query clips")
 		return
@@ -3435,33 +3404,35 @@ func (am *APIManager) handleGetTagClips(w http.ResponseWriter, r *http.Request) 
 	defer rows.Close()
 
 	clips := []apiClipResponse{}
+	var ids []int64
 	for rows.Next() {
 		var c apiClipResponse
 		var filename sql.NullString
 		var isArchived int
-		var expiresAt sql.NullTime
-
-		if err := rows.Scan(&c.ID, &c.ContentType, &filename, &c.Size, &isArchived, &c.CreatedAt, &c.ContentHash, &expiresAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ContentType, &filename, &c.Size, &isArchived, &c.CreatedAt, &c.ContentHash, &c.ExpiresAt); err != nil {
 			continue
 		}
 		c.Filename = filename.String
 		c.IsArchived = isArchived == 1
-		if expiresAt.Valid {
-			c.ExpiresAt = &expiresAt.Time
-		}
-		c.Tags, _ = am.app.GetClipTags(c.ID)
-		if c.Tags == nil {
-			c.Tags = []Tag{}
-		}
 		clips = append(clips, c)
+		ids = append(ids, c.ID)
 	}
-
-	am.jsonOK(w, apiClipListResponse{
-		Clips:  clips,
-		Total:  totalCount,
-		Limit:  limit,
-		Offset: offset,
-	})
+	if err := rows.Err(); err != nil {
+		am.jsonError(w, http.StatusInternalServerError, "failed to read clips")
+		return
+	}
+	tags, err := am.app.getTagsForClips(ctx, ids)
+	if err != nil {
+		am.jsonError(w, http.StatusInternalServerError, "failed to read clip tags")
+		return
+	}
+	for i := range clips {
+		clips[i].Tags = tags[clips[i].ID]
+		if clips[i].Tags == nil {
+			clips[i].Tags = []Tag{}
+		}
+	}
+	am.jsonOK(w, apiClipListResponse{Clips: clips, Total: total, Limit: limit, Offset: offset})
 }
 
 func (am *APIManager) handleGetHiddenTags(w http.ResponseWriter, r *http.Request) {

@@ -199,6 +199,12 @@ type statFlight struct {
 	err     error
 }
 
+// A scan and a live event can reach the same file before either removes it.
+type watchImport struct {
+	info os.FileInfo
+	done chan struct{}
+}
+
 // watchFolderChange describes one folder whose watch state changed. It is the
 // payload of the "watch:status" event.
 type watchFolderChange struct {
@@ -224,6 +230,8 @@ type WatcherManager struct {
 	// however many passes time out waiting for it.
 	statMu      sync.Mutex
 	statFlights map[string]*statFlight
+
+	importing sync.Map // source path -> *watchImport, held through source removal
 
 	// mu guards everything below. It is never held across database access,
 	// filesystem calls or fsnotify Close.
@@ -1083,7 +1091,36 @@ func (w *WatcherManager) processFile(gen uint64, filePath string, info os.FileIn
 		return
 	}
 
-	// Import the file and get the clip ID
+	w.importSource(filePath, folder, info)
+}
+
+// Both scans and live events must claim the source before reading it.
+// Coalesce the same file, but give a replacement at this path its own
+// turn. Unrelated paths never wait on one another.
+func (w *WatcherManager) importSource(filePath string, folder *WatchedFolder, info os.FileInfo) {
+	flight := &watchImport{info: info, done: make(chan struct{})}
+	for {
+		other, busy := w.importing.LoadOrStore(filePath, flight)
+		if !busy {
+			break
+		}
+		prev := other.(*watchImport)
+		if sameFileState(prev.info, info) {
+			return
+		}
+		<-prev.done
+	}
+	defer func() {
+		w.importing.Delete(filePath)
+		close(flight.done)
+	}()
+
+	// A previous import may have finished after the caller's stat. Never
+	// use an older event to read a new file that has yet to settle.
+	current, err := os.Stat(filePath)
+	if err != nil || !sameFileState(info, current) {
+		return
+	}
 	clipID, epoch, err := w.importFile(filePath, folder)
 	if err != nil {
 		log.Printf("Failed to import file %s: %v", filePath, err)
@@ -1260,20 +1297,7 @@ func (w *WatcherManager) ProcessExistingFiles(folderID int64) error {
 			continue
 		}
 
-		clipID, epoch, err := w.importFile(filePath, folder)
-		if err != nil {
-			log.Printf("Failed to import existing file %s: %v", filePath, err)
-			w.app.emitWatchError(filePath, err.Error())
-			continue
-		}
-
-		// Only delete after confirmed DB commit
-		if clipID == 0 {
-			log.Printf("Import returned no clip ID for %s, not deleting", filePath)
-			continue
-		}
-
-		w.app.removeImportedSource(filePath, info, epoch)
+		w.importSource(filePath, folder, info)
 	}
 
 	return nil

@@ -618,6 +618,19 @@ func (s *TempClipStore) pruneLocked(force bool) error {
 		return fmt.Errorf("failed to read temp directory: %w", err)
 	}
 
+	// Check the leases together while mu prevents a new file from being
+	// published between the directory scan and orphan removal.
+	var ids []int64
+	for _, entry := range entries {
+		if id, _, ok := clipIDForTempFile(entry.Name()); ok && !entry.IsDir() {
+			ids = append(ids, id)
+		}
+	}
+	live, err := liveCacheKeys(s.db, "SELECT id FROM clips WHERE id", ids)
+	if err != nil {
+		return fmt.Errorf("check leased clips: %w", err)
+	}
+
 	// The leased index is rebuilt from what this pass leaves on disk, so a
 	// file created or removed behind the store's back is picked up here.
 	kept := entries[:0:0]
@@ -636,14 +649,7 @@ func (s *TempClipStore) pruneLocked(force bool) error {
 		if snapshot {
 			ttl = s.streamTTL
 		}
-		remove := now.Sub(info.ModTime()) > ttl
-		if !remove && ok {
-			exists, err := s.clipExists(clipID)
-			if err != nil {
-				return err
-			}
-			remove = !exists // orphan
-		}
+		remove := now.Sub(info.ModTime()) > ttl || (ok && !live[clipID])
 		// A link snapshot is reachable only through its in-memory record, so
 		// one without it — left by an earlier run, or superseded — is dead.
 		if !remove && snapshot {
@@ -685,21 +691,6 @@ func (s *TempClipStore) pruneLocked(force bool) error {
 	s.rebuildLeasedIndexLocked(kept)
 	s.lastPrune = now
 	return nil
-}
-
-func (s *TempClipStore) clipExists(clipID int64) (bool, error) {
-	if s.db == nil {
-		return false, fmt.Errorf("database is not initialized")
-	}
-	var exists int
-	err := s.db.QueryRow("SELECT 1 FROM clips WHERE id = ?", clipID).Scan(&exists)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return false, fmt.Errorf("failed to check clip %d existence: %w", clipID, err)
 }
 
 // TransferFileExtension is the extension a clip's transfer file (Open, Open

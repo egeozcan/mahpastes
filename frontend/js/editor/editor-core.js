@@ -780,32 +780,28 @@ const EditorCore = (() => {
         // fits has nowhere to go. Shift turns a mouse wheel sideways.
         const frame = canvas.closest('.editor-canvas-container');
         if (!frame) return;
-        const overflowX = canvas.width * zoomLevel > frame.clientWidth;
-        const overflowY = canvas.height * zoomLevel > frame.clientHeight;
+        const width = frame.clientWidth;
+        const height = frame.clientHeight;
+        const imageWidth = canvas.offsetWidth * zoomLevel;
+        const imageHeight = canvas.offsetHeight * zoomLevel;
+        const overflowX = imageWidth > width;
+        const overflowY = imageHeight > height;
         if (!overflowX && !overflowY) return;
         e.preventDefault();
         let dx = e.deltaX;
         let dy = e.deltaY;
         if (e.shiftKey && dx === 0) { dx = dy; dy = 0; }
-        if (overflowX) panX -= dx;
-        if (overflowY) panY -= dy;
+        if (overflowX) panX = clampWheelPan(panX - dx, width, imageWidth);
+        if (overflowY) panY = clampWheelPan(panY - dy, height, imageHeight);
         applyTransform();
-        keepCanvasReachable(frame);
     }
 
-    // A wheel pan stops with a strip of the image still inside the frame. A
-    // trackpad's momentum would otherwise carry it out of sight, where neither
-    // the wheel nor Space+drag (both start on the canvas) can bring it back.
-    function keepCanvasReachable(frame) {
-        const margin = 48;
-        const r = canvas.getBoundingClientRect();
-        const f = frame.getBoundingClientRect();
-        let moved = false;
-        if (r.right < f.left + margin) { panX += f.left + margin - r.right; moved = true; }
-        else if (r.left > f.right - margin) { panX -= r.left - (f.right - margin); moved = true; }
-        if (r.bottom < f.top + margin) { panY += f.top + margin - r.bottom; moved = true; }
-        else if (r.top > f.bottom - margin) { panY -= r.top - (f.bottom - margin); moved = true; }
-        if (moved) applyTransform();
+    // The canvas and its transform origin are centered in the frame. Keep
+    // 48px reachable on either edge. Clamping in local coordinates avoids
+    // a layout read after the transform and works while the dialog scales in.
+    function clampWheelPan(pan, frameSize, imageSize) {
+        const limit = Math.max(0, (frameSize + imageSize) / 2 - 48);
+        return Math.max(-limit, Math.min(limit, pan));
     }
 
     function handleKeyDown(e) {

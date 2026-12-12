@@ -6,6 +6,38 @@ import * as path from 'path';
 // Both tag lists were a short scroll box over every tag, with no way to
 // narrow them by typing.
 test.describe('Type to narrow a tag list', () => {
+  test('a closed filter defers row creation and opens with the latest tags', async ({ app }) => {
+    await app.createTag('photos');
+    await app.page.reload();
+    await app.waitForReady();
+    const rows = app.page.locator('#tag-filter-list [data-tag-name]');
+    await expect(rows).toHaveCount(0);
+    await app.createTag('photos/trips');
+    await app.openTagFilterDropdown();
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toBeFocused();
+    await expect(rows.last()).toHaveAttribute('data-tag-name', 'photos/trips');
+  });
+
+  test('toggling a filter keeps the current rows and keyboard focus', async ({ app }) => {
+    await app.createTag('books');
+    await app.createTag('music');
+    // Start with a settled tag tree, free of queued tag:created events.
+    await app.page.reload();
+    await app.waitForReady();
+    await app.openTagFilterDropdown();
+    const row = app.page.locator('#tag-filter-list [data-tag-name="music"]');
+    const original = await row.elementHandle();
+    if (!original) throw new Error('Missing music tag row');
+    await row.focus();
+    await app.page.keyboard.press('Enter');
+    await expect(row.locator('input')).toBeChecked();
+    await expect(row).toBeFocused();
+    expect(await original.evaluate(el => el.isConnected)).toBe(true);
+    await app.page.keyboard.press('Enter');
+    await expect(row.locator('input')).not.toBeChecked();
+  });
+
   test('the filter dropdown narrows as you type, keeping the parents of a match', async ({ app }) => {
     for (const name of ['work', 'work/client', 'work/client/alpha', 'home', 'travel']) await app.createTag(name);
     await app.openTagFilterDropdown();

@@ -275,7 +275,7 @@ test.describe('Validator worker deadline, termination and restart', () => {
     const result = await app.page.evaluate(async () => {
       const api = (window as any).MahpastesTextEditor;
       const { executor } = await api.probeWorkerSupport();
-      if (!executor) return { skipped: true };
+      if (!executor) throw new Error('Text validator worker is unavailable');
       const started = performance.now();
       let staleAfter = -1;
       const stale = executor
@@ -286,12 +286,11 @@ test.describe('Validator worker deadline, termination and restart', () => {
         });
       const fresh = await executor.run({ op: api.OP_HANDSHAKE, generation: 2 });
       const staleCode = await stale;
-      const report = { skipped: false, staleCode, staleAfter, fresh, restartCount: executor.restartCount, alive: executor.alive };
+      const report = { staleCode, staleAfter, fresh, restartCount: executor.restartCount, alive: executor.alive };
       executor.dispose();
       return report;
     });
 
-    expect(result.skipped).toBe(false);
     expect(result.staleCode).toBe('stale');
     // Told when superseded, not when the 600 ms run ends.
     expect(result.staleAfter).toBeLessThan(300);
@@ -304,19 +303,18 @@ test.describe('Validator worker deadline, termination and restart', () => {
     const result = await app.page.evaluate(async () => {
       const api = (window as any).MahpastesTextEditor;
       const { executor } = await api.probeWorkerSupport();
-      if (!executor) return { skipped: true };
+      if (!executor) throw new Error('Text validator worker is unavailable');
       const stale = executor
         .run({ op: api.OP_SELFTEST, generation: 1, payload: { units: 1, spinMsPerUnit: 5000 }, timeoutMs: 200 })
         .then(() => 'resolved', (err: any) => err.code);
       const started = performance.now();
       const fresh = await executor.run({ op: api.OP_HANDSHAKE, generation: 2 });
       const elapsed = performance.now() - started;
-      const report = { skipped: false, staleCode: await stale, fresh, elapsed, restartCount: executor.restartCount };
+      const report = { staleCode: await stale, fresh, elapsed, restartCount: executor.restartCount };
       executor.dispose();
       return report;
     });
 
-    expect(result.skipped).toBe(false);
     expect(result.staleCode).toBe('stale');
     expect(result.fresh).toEqual({ handshake: 'mahpastes:text-validator:v1', protocol: 1 });
     // Interrupted at the superseded run's 200 ms deadline, not after its 5 s spin.
@@ -328,7 +326,7 @@ test.describe('Validator worker deadline, termination and restart', () => {
     const result = await app.page.evaluate(async () => {
       const api = (window as any).MahpastesTextEditor;
       const { executor } = await api.probeWorkerSupport();
-      if (!executor) return { skipped: true };
+      if (!executor) throw new Error('Text validator worker is unavailable');
       const started = performance.now();
       const first = executor
         .run({ op: api.OP_SELFTEST, generation: 1, payload: { units: 1, spinMsPerUnit: 600 } })
@@ -338,12 +336,11 @@ test.describe('Validator worker deadline, termination and restart', () => {
         .catch((err: any) => err.code);
       const fresh = await executor.run({ op: api.OP_HANDSHAKE, generation: 3 });
       const elapsed = performance.now() - started;
-      const report = { skipped: false, first: await first, queued: await queued, fresh, elapsed };
+      const report = { first: await first, queued: await queued, fresh, elapsed };
       executor.dispose();
       return report;
     });
 
-    expect(result.skipped).toBe(false);
     expect(result.first).toBe('stale');
     expect(result.queued).toBe('stale');
     expect(result.fresh).toEqual({ handshake: 'mahpastes:text-validator:v1', protocol: 1 });

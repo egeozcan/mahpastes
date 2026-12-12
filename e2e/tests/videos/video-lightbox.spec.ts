@@ -93,7 +93,7 @@ test.describe('Video thumbnails and lightbox', () => {
     // lock, the document-level lock legitimately preventDefaults wheel events
     // a modal cannot consume.)
     const scaleTransform = () => app.page.evaluate(() => {
-      const img = document.querySelector('#lightbox-img');
+      const img = document.querySelector<HTMLImageElement>('#lightbox-img');
       return img ? img.style.transform : '';
     });
     const before = await scaleTransform();

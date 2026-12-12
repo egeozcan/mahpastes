@@ -1778,9 +1778,8 @@ export class AppHelper {
   }
 
   async toggleArchiveView(): Promise<void> {
-    await this.page.locator(selectors.header.archiveButton).click();
-    // Wait for gallery to re-render after view toggle
-    await this.page.waitForFunction(() => (window as any).__appReady === true, { timeout: 5000 });
+    // The old view can contain the very same clip until the new page lands.
+    await this.withGalleryRender(() => this.page.locator(selectors.header.archiveButton).click());
   }
 
   async isArchiveViewActive(): Promise<boolean> {

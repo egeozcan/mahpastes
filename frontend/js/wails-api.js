@@ -47,6 +47,7 @@ async function fetchClipPages(request, want, gen) {
             offset: fetched,
             limit: Math.min(200, want - fetched),
         });
+        if (gen !== _clipLoadGen) break;
         const got = (page && page.clips) || [];
         fetched += got.length;
         for (const clip of got) {
@@ -133,6 +134,7 @@ function renderSearchMiss(query) {
     const el = document.getElementById('gallery-status');
     if (!el) return;
     const own = el.dataset.searchMiss === 'true';
+    if (!query && !own) return;
     const cards = Array.from(gallery.querySelectorAll(':scope > li'));
     // A deep search that is on but has not rendered yet will answer for the
     // whole library: until it does, the loaded cards say nothing.
@@ -408,8 +410,7 @@ async function loadClips({ focusFirst = false } = {}) {
         if (page.clips.length === 0 && folderCards.length === 0) {
             showGalleryEmptyState(deepSearch);
         }
-        if (typeof applySearchFilter === 'function') applySearchFilter();
-        renderGalleryCount();
+        applySearchFilter();
         renderLoadMore();
         // A fresh listing may try the next page again, and may already have
         // the Load more row in range (a short page in a tall window).
@@ -417,7 +418,6 @@ async function loadClips({ focusFirst = false } = {}) {
         requestAnimationFrame(maybeAutoLoadMore);
         // Nothing is being withheld when the search was told to include hidden clips.
         updateHiddenClipsNote(deepSearch && searchOptions.includeHidden ? [] : effectiveHidden);
-        window.LightboxController?.setClips(getVisibleMediaClips());
 
         // Re-index roving tabindex after gallery re-render
         if (window.__galleryRover) window.__galleryRover.update();
@@ -519,7 +519,7 @@ async function loadMoreClips({ auto = false } = {}) {
         } else {
             for (const clip of (page && page.clips) || []) {
                 // Clips added since the first page shift offsets; never show one twice.
-                if (gallery.querySelector(`:scope > li[data-id="${Number(clip.id)}"]`)) continue;
+                if (renderedClipsById.has(Number(clip.id))) continue;
                 await createClipCard(clip);
                 if (myGen !== _clipLoadGen) return;
             }
@@ -529,9 +529,7 @@ async function loadMoreClips({ auto = false } = {}) {
             view.loaded += ((page && page.clips) || []).length;
             view.total = page ? page.total : view.total;
             view.hasMore = !!(page && page.has_more);
-            if (typeof applySearchFilter === 'function') applySearchFilter();
-            renderGalleryCount();
-            window.LightboxController?.setClips(getVisibleMediaClips());
+            applySearchFilter();
             if (window.__galleryRover) window.__galleryRover.update();
             // New cards arrive unselected, so "select all" no longer holds.
             const checkboxes = Array.from(gallery.querySelectorAll('.clip-checkbox'));
@@ -620,10 +618,8 @@ function afterGalleryPatch() {
     if (!gallery.querySelector(':scope > li')) showGalleryEmptyState(false);
     // Re-applies the plain search filter (a rename can change whether a card
     // matches), recounts, and hands the lightbox the new media list.
-    if (typeof applySearchFilter === 'function') applySearchFilter();
-    renderGalleryCount();
+    applySearchFilter();
     renderLoadMore();
-    window.LightboxController?.setClips(getVisibleMediaClips());
     if (window.__galleryRover) window.__galleryRover.update();
     // Same completion signal a reload gives.
     window.__galleryRenderSeq = (window.__galleryRenderSeq || 0) + 1;
