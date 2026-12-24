@@ -54,7 +54,7 @@ test('search_content decides whether clip bodies are searched', async () => {
  * are still waiting. Compacting wakes the indexer, and once its queue is empty
  * the same questions go to the index.
  */
-test('content search follows edits and deletes before and after indexing', async () => {
+test('content search follows uploads, edits and deletes before and after indexing', async () => {
   const server = await spawnServer();
   try {
     const ctx = await authedRequestContext(request, server);
@@ -76,8 +76,19 @@ test('content search follows edits and deletes before and after indexing', async
 
       const first = await upload('a.txt', 'Quarterly PELICAN report, 100%_done');
       const second = await upload('b.txt', 'the pelican flew; caf\u00e9 \u6f22\u5b57\u691c\u7d22');
-      const deleted = await upload('c.txt', 'another pelican');
-      expect((await ctx.delete(`/api/v1/clips/${deleted}`)).ok()).toBe(true);
+      const edit = async (id: number, body: string) => {
+        const res = await ctx.put(`/api/v1/clips/${id}/data`, {
+          data: { content_type: 'text/plain', data: Buffer.from(body).toString('base64') },
+        });
+        expect(res.ok()).toBe(true);
+      };
+      const indexed = async () => {
+        expect((await ctx.post('/api/v1/maintenance/vacuum')).ok()).toBe(true);
+        const db = join(server.dataDir, 'clips.db');
+        await expect
+          .poll(async () => (await execFileAsync('sqlite3', [db, 'SELECT COUNT(*) FROM clip_search_pending'])).stdout.trim())
+          .toBe('0');
+      };
 
       const check = async () => {
         expect(await find('pelican')).toEqual([first, second]);
@@ -90,12 +101,18 @@ test('content search follows edits and deletes before and after indexing', async
         expect(await find('pe')).toEqual([first, second]);
       };
       await check();
-      expect((await ctx.post('/api/v1/maintenance/vacuum')).ok()).toBe(true);
-      const db = join(server.dataDir, 'clips.db');
-      await expect
-        .poll(async () => (await execFileAsync('sqlite3', [db, 'SELECT COUNT(*) FROM clip_search_pending'])).stdout.trim())
-        .toBe('0');
+      await indexed();
       await check();
+
+      await edit(first, 'a heron instead');
+      expect((await ctx.delete(`/api/v1/clips/${second}`)).ok()).toBe(true);
+      const checkChanged = async () => {
+        expect(await find('pelican')).toEqual([]);
+        expect(await find('heron')).toEqual([first]);
+      };
+      await checkChanged();
+      await indexed();
+      await checkChanged();
     } finally {
       await ctx.dispose();
     }

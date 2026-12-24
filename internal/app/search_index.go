@@ -40,15 +40,15 @@ const (
 
 // States of a clip_search_pending row.
 const (
-	searchPendingTodo     = 0 // waiting for the indexer
-	searchPendingTooLarge = 1 // over maxIndexedTextBytes: scanned on every search
+	searchPendingTodo = 0 // waiting for the indexer
+	searchPendingScan = 1 // too large to index, or unreadable: scanned on every search
 )
 
 // maxIndexedTextBytes is the largest text the indexer takes on. A clip is
 // indexed under the write lock, at up to a second per MiB for dense text
 // (base64, CJK), and every save waits for it. Scanning takes about 3 ms per
-// MiB. A clip stays marked too large until it changes, so raising this only
-// speeds up clips edited afterwards.
+// MiB. A clip stays in state searchPendingScan until it changes, so raising
+// this only speeds up clips edited afterwards.
 const maxIndexedTextBytes = 256 << 10
 
 const (
@@ -62,6 +62,10 @@ const (
 
 	// maxQueryTrigrams bounds the MATCH expression for a pasted paragraph.
 	maxQueryTrigrams = 32
+
+	// optimizeStepPages is how much of the index one write of a compaction
+	// merges, for the same reason batches are small.
+	optimizeStepPages = 250
 
 	// searchIndexLogClips is how many clips a catch-up must cover to be worth
 	// a log line.
@@ -138,11 +142,41 @@ func ensureSearchIndex(db *sql.DB) error {
 	return installSearchIndex(db)
 }
 
-// installSearchIndex drops whatever is there and creates an empty index with
-// every text-like clip pending, in one transaction, so a crash or an error
-// leaves either the old index or the new one, never triggers without their
-// table.
+// installSearchIndex replaces whatever is there with an empty index that has
+// every text-like clip pending. If that fails for good (a damaged table cannot
+// even be dropped), it removes the triggers: they may be writing to the damaged
+// table, and then no clip could be saved.
 func installSearchIndex(db *sql.DB) error {
+	err := replaceSearchIndex(db)
+	if err != nil && !isPassingSQLiteError(err) {
+		if dropErr := dropSearchIndexTriggers(db); dropErr != nil {
+			log.Printf("Warning: search index: %v", dropErr)
+		}
+	}
+	return err
+}
+
+// dropSearchIndexTriggers disconnects the index from clips. An index without
+// its triggers is not installed, so the next start tries a fresh one.
+func dropSearchIndexTriggers(db *sql.DB) error {
+	tx, err := beginWriteTx(db, "settings")
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, obj := range searchIndexSchema() {
+		if obj.kind == "trigger" {
+			if _, err := tx.Exec("DROP TRIGGER IF EXISTS " + obj.name); err != nil {
+				return fmt.Errorf("drop %s: %w", obj.name, err)
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// replaceSearchIndex works in one transaction, so a crash or an error leaves
+// either the old index or the new one, never triggers without their table.
+func replaceSearchIndex(db *sql.DB) error {
 	// Not clips: any write to it needs the pending table its triggers name, and
 	// that may be what is missing.
 	tx, err := beginWriteTx(db, "settings")
@@ -210,14 +244,17 @@ type searchIndex struct {
 	db   *sql.DB
 	wake chan struct{}
 
-	// work is held for one batch or rebuild at a time. pause holds it to keep
-	// the indexer off the database during a restore or a compaction.
-	work sync.Mutex
+	// work holds a token for one batch or rebuild at a time. pause takes it to
+	// keep the indexer off the database during a restore or a compaction. A
+	// channel, so that an indexer waiting for it can still be stopped.
+	work chan struct{}
 
 	mu       sync.Mutex
 	state    searchIndexState
 	gen      int // bumped by each rebuild; see queryFailed
 	rebuilds int
+
+	failing bool // the last step failed; used by the indexer's goroutine only
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -234,7 +271,7 @@ const (
 // newSearchIndex returns the index of a database initDB has prepared. When
 // ensureSearchIndex failed there, the index is off and search scans.
 func newSearchIndex(db *sql.DB) *searchIndex {
-	x := &searchIndex{db: db, wake: make(chan struct{}, 1)}
+	x := &searchIndex{db: db, wake: make(chan struct{}, 1), work: make(chan struct{}, 1)}
 	installed, err := searchIndexInstalled(db)
 	if err != nil {
 		log.Printf("Warning: search index unavailable, content search will scan clips: %v", err)
@@ -270,12 +307,7 @@ func (x *searchIndex) queryFailed(gen int, err error) {
 	if gen != x.gen || x.state != searchIndexReady {
 		return
 	}
-	if x.rebuilds >= maxSearchIndexRebuilds {
-		log.Printf("Warning: search index failed again after %d rebuilds; content search will scan clips until a restart: %v", x.rebuilds, err)
-		x.state = searchIndexOff
-		return
-	}
-	log.Printf("Warning: search index failed and will be rebuilt: %v", err)
+	log.Printf("Warning: search index failed: %v", err)
 	x.state = searchIndexBroken
 	x.wakeUp()
 }
@@ -352,9 +384,9 @@ func (x *searchIndex) pause() (resume func()) {
 	if x == nil {
 		return func() {}
 	}
-	x.work.Lock()
+	x.work <- struct{}{}
 	return func() {
-		x.work.Unlock()
+		<-x.work
 		x.wakeUp()
 	}
 }
@@ -370,11 +402,14 @@ func (x *searchIndex) catchUp(ctx context.Context) {
 		n, more, err := x.step(ctx)
 		indexed += n
 		if err != nil {
-			if ctx.Err() == nil && !isPassingSQLiteError(err) {
-				log.Printf("Warning: search index: %v", err)
+			// Once, not every round: a full disk can last for days.
+			if ctx.Err() == nil && !x.failing {
+				log.Printf("Warning: search index is behind and will retry: %v", err)
+				x.failing = true
 			}
 			break
 		}
+		x.failing = false
 		if !more {
 			break
 		}
@@ -391,8 +426,11 @@ func (x *searchIndex) catchUp(ctx context.Context) {
 // step does one unit of work: a rebuild if a query found the index broken, or
 // one batch. more reports that another step has work waiting.
 func (x *searchIndex) step(ctx context.Context) (indexed int, more bool, err error) {
-	x.work.Lock()
-	defer x.work.Unlock()
+	select {
+	case x.work <- struct{}{}:
+		defer func() { <-x.work }()
+	case <-ctx.Done():
+	}
 	if ctx.Err() != nil {
 		return 0, false, ctx.Err()
 	}
@@ -414,17 +452,28 @@ func (x *searchIndex) step(ctx context.Context) (indexed int, more bool, err err
 	return indexed, more, err
 }
 
-// rebuild replaces a broken index. Callers hold work. A passing error leaves
-// it broken for the next round to retry; any other gives up on it.
+// rebuild replaces a broken index, or gives up on it for this run when it keeps
+// breaking or cannot be replaced. Callers hold work. A passing error leaves it
+// broken for the next round to retry.
 func (x *searchIndex) rebuild() error {
-	err := installSearchIndex(x.db)
+	x.mu.Lock()
+	giveUp := x.rebuilds >= maxSearchIndexRebuilds
+	x.mu.Unlock()
+	var err error
+	if giveUp {
+		err = dropSearchIndexTriggers(x.db)
+	} else {
+		err = installSearchIndex(x.db)
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if err != nil {
-		if !isPassingSQLiteError(err) {
-			x.state = searchIndexOff
-		}
-		return fmt.Errorf("rebuild: %w", err)
+	if err != nil && isPassingSQLiteError(err) {
+		return fmt.Errorf("replace a failed index: %w", err)
+	}
+	if err != nil || giveUp {
+		log.Printf("Warning: search index is off until the next start, and content search will scan clips (%d rebuilds, last error: %v)", x.rebuilds, err)
+		x.state = searchIndexOff
+		return nil
 	}
 	x.rebuilds++
 	x.gen++
@@ -435,6 +484,12 @@ func (x *searchIndex) rebuild() error {
 // indexPendingClips brings one batch of pending clips up to date, newest
 // first, in one write transaction. Everything is read inside it, so an edit
 // cannot land between reading a clip and marking it done.
+//
+// Reading a clip's text is a step of its own, so that a clip the disk can no
+// longer give back is set aside like one that is too large. Blamed on the
+// index, it would have it rebuilt over and over. SQLite refuses everything
+// after such a read until the transaction ends, so the batch starts over
+// without the clip.
 func indexPendingClips(ctx context.Context, db *sql.DB) (indexed int, more bool, err error) {
 	// Look before taking the write lock: most rounds have nothing to do.
 	var waiting bool
@@ -480,24 +535,39 @@ func indexPendingClips(ctx context.Context, db *sql.DB) (indexed int, more bool,
 	var taken int64
 	for _, p := range batch {
 		index := p.text && p.size <= maxIndexedTextBytes
+		var text []byte
 		if index {
 			if taken > 0 && taken+p.size > searchBatchBytes {
 				more = true
 				break
 			}
 			taken += p.size
+			// Through a BLOB, which keeps every byte of text that is not
+			// valid UTF-8 or holds a NUL.
+			err := tx.QueryRowContext(ctx, `SELECT CAST(CAST(data AS TEXT) AS BLOB) FROM clips WHERE id = ?`, p.id).Scan(&text)
+			if err != nil && (ctx.Err() != nil || isPassingSQLiteError(err)) {
+				return 0, false, err
+			}
+			if err != nil {
+				log.Printf("Warning: search index: clip %d cannot be read: %v", p.id, err)
+				_ = tx.Rollback()
+				// Without the lock the clip may just have been edited. It is
+				// then scanned rather than indexed, which finds it all the same.
+				_, err := db.ExecContext(ctx, `UPDATE `+searchPendingTable+` SET state = ? WHERE clip_id = ?`, searchPendingScan, p.id)
+				return 0, true, err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+searchIndexTable+` WHERE rowid = ?`, p.id); err != nil {
 			return 0, false, fmt.Errorf("remove clip %d from the index: %w", p.id, err)
 		}
 		if p.text && !index {
-			if _, err := tx.ExecContext(ctx, `UPDATE `+searchPendingTable+` SET state = ? WHERE clip_id = ?`, searchPendingTooLarge, p.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE `+searchPendingTable+` SET state = ? WHERE clip_id = ?`, searchPendingScan, p.id); err != nil {
 				return 0, false, err
 			}
 			continue
 		}
 		if index {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO `+searchIndexTable+`(rowid, body) SELECT id, CAST(data AS TEXT) FROM clips WHERE id = ?`, p.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO `+searchIndexTable+`(rowid, body) VALUES (?, CAST(? AS TEXT))`, p.id, text); err != nil {
 				return 0, false, fmt.Errorf("index clip %d: %w", p.id, err)
 			}
 			indexed++
@@ -520,8 +590,38 @@ func (x *searchIndex) optimize() {
 	if !ok {
 		return
 	}
-	if _, err := x.db.Exec(`INSERT INTO ` + searchIndexTable + `(` + searchIndexTable + `) VALUES ('optimize')`); err != nil {
+	if err := optimizeSearchIndex(x.db); err != nil {
 		x.queryFailed(gen, err)
+	}
+}
+
+// optimizeSearchIndex does in steps what FTS5's 'optimize' command does in one
+// write, which on a large index outlasts the busy timeout of everyone waiting
+// to save a clip. A negative step starts a full merge, positive ones continue
+// it, and one that changes fewer than two rows found nothing left to do.
+func optimizeSearchIndex(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx) // total_changes() counts per connection
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	for pages := -optimizeStepPages; ; pages = optimizeStepPages {
+		began := time.Now()
+		var before, after int64
+		if err := conn.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO `+searchIndexTable+`(`+searchIndexTable+`, rank) VALUES ('merge', ?)`, pages); err != nil {
+			return err
+		}
+		if err := conn.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after); err != nil {
+			return err
+		}
+		if after-before < 2 {
+			return nil
+		}
+		time.Sleep(max(time.Since(began), searchBatchPause))
 	}
 }
 

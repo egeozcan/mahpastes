@@ -81,7 +81,7 @@ CREATE VIRTUAL TABLE clip_search USING fts5(
 
 CREATE TABLE clip_search_pending (
     clip_id INTEGER PRIMARY KEY,
-    state   INTEGER NOT NULL DEFAULT 0   -- 0: to index, 1: too large, always scanned
+    state   INTEGER NOT NULL DEFAULT 0   -- 0: to index, 1: not indexable, always scanned
 );
 ```
 
@@ -172,7 +172,7 @@ types. Quick Paste behaves the same (98 ms to 10 ms for no match).
 
 ### Indexer
 
-One goroutine per app (`searchIndexer`), started by `Bootstrap` and stopped by
+One goroutine per app (`searchIndex`), started by `Bootstrap` and stopped by
 `Shutdown` before the database closes. It looks for work every 10 seconds, and
 at once after a restore. Lag costs only scanning the few pending clips, so
 nothing needs to signal it on each write.
@@ -192,8 +192,15 @@ a crash leaves either all of it or none.
   Dense text (base64, CJK) takes up to a second per MiB to index with the lock
   held, while scanning takes about 3 ms per MiB. At 256 KiB one clip holds the
   lock for about a quarter of a second.
-- `SQLITE_BUSY` is normal (a restore, a compaction). The batch rolls back and is
-  retried on the next round.
+- A clip that cannot be read (a bad sector) is set aside the same way, so it
+  does not count against the index.
+- `SQLITE_BUSY` and a full disk pass. The batch rolls back and is retried on the
+  next round.
+
+The indexer is a new writer that is busy right at launch, which exposed one
+transaction that did not expect any: the file provider's `initialize` read
+first and wrote later, and SQLite refuses that at once while someone else
+writes. It now takes the write lock first, like the others.
 
 ### First start and definition changes
 
@@ -214,8 +221,9 @@ nothing else happens. The newer version picks up from there.
 
 | Failure | Result |
 |---|---|
-| Index cannot be created, or is so damaged that SQLite cannot drop it | Logged. Search scans, as before this change |
+| Index cannot be created | Logged. Search scans, as before this change |
 | Indexed query fails, scan succeeds | The scan's result is returned. If the error is not a passing one (busy, I/O, full disk), the index is dropped and rebuilt in the background, at most three times per run |
+| Index is so damaged that SQLite cannot drop it, or it keeps failing | The triggers are removed, because one that writes to a damaged table would block saving. Search scans, and the next start tries again |
 | Scan fails too | The error is returned; the index is not blamed |
 | Indexer batch fails | Rolled back and retried; clips stay pending, so results stay right |
 
@@ -231,8 +239,14 @@ rebuild.
 - **Restore:** replacing the rows fires the triggers, so every restored clip is
   pending in the same commit and a reused id can never reach an old index row.
   The indexer is paused for the duration and woken afterwards.
-- **Compact database:** the indexer is paused, and the index is merged
-  (`optimize`) before `VACUUM`.
+- **Compact database:** the indexer is paused, and the index is merged fully
+  before `VACUUM`. The merge runs in short steps: as FTS5's single `optimize`
+  statement it held the write lock for over 6 s on a 60 MB index, longer than
+  other writers wait.
+- A backup reads one snapshot for its whole length, and SQLite cannot reuse its
+  write-ahead log meanwhile. During the first build of a large library the log
+  can grow by a few times the size of the text indexed, until the app quits or
+  the database is compacted.
 
 ### Privacy
 
@@ -264,10 +278,12 @@ clip can stay on disk until space is reused. **Compact database** removes both.
 - **Speed:** the compiled query asks the index before it reads a clip. Results
   are right either way, so parity tests cannot notice.
 - **Lifecycle:** upgrade of a library without the index, changed definition,
-  dropped trigger, stop during a build, restore and compaction with the indexer
-  running, all under `-race`.
-- **Failure:** damaged index is bypassed and rebuilt; clip writes work while it
-  is damaged.
+  dropped trigger, edits landing during a batch, stop during a build and while
+  paused, restore and compaction with the indexer running, all under `-race`.
+- **Failure:** a damaged index is bypassed and rebuilt; with damaged pages in
+  any of its tables, searches stay right and clips can still be saved; a full
+  disk, a held lock, an unreadable clip and an invalid query are not blamed on
+  the index.
 - **Listing rules:** the indexed queries go through the existing check that no
   listing reads past a clip's blob.
 - **End to end:** content search in the web UI and through REST after edits and

@@ -740,6 +740,9 @@ scan uses. Rules:
   index of existing libraries at the next start. What counts as text is
   `textClipSQL`, shared by the triggers and the search.
 - Neither table belongs in `backupTables`: a restore marks every clip pending.
+- The indexer writes in the background from launch on, so a transaction that
+  reads and then writes must take the write lock first (`beginWriteTx`): SQLite
+  fails such an upgrade at once, whatever the busy timeout.
 
 **Superseded loads are cancelled.** Each desktop gallery has one load at a
 time, so a content search still scanning for an older keystroke stops. The

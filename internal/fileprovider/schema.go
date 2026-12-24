@@ -42,6 +42,12 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Take the write lock first, as Sync does. On an enrolled library the schema
+	// starts with reads, and SQLite does not wait for another writer when a
+	// transaction that has read goes on to write: it fails at once.
+	if _, err = tx.ExecContext(ctx, "DELETE FROM clips WHERE 0"); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, schema); err != nil {
 		return err
 	}

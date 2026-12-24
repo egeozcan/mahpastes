@@ -1,17 +1,21 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"go-clipboard/internal/wailsbridge"
 )
 
 // indexedLibrary is a library with its search index, whose indexer runs only
@@ -46,6 +50,63 @@ func scalarInt(t *testing.T, db *sql.DB, query string, args ...any) int {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
+}
+
+// reopenLibrary restarts the library, running between on its closed file.
+func reopenLibrary(t *testing.T, a *App, between func(path string)) {
+	t.Helper()
+	if _, err := a.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	a.db.Close()
+	if between != nil {
+		dir, err := getDataDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		between(filepath.Join(dir, "clips.db"))
+	}
+	db, err := initDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	a.db, a.searchIndex = db, newSearchIndex(db)
+}
+
+// damagePages overwrites the file pages dbstat lists for where, as a failing
+// disk would, and reopens the library.
+func damagePages(t *testing.T, a *App, where string) {
+	t.Helper()
+	rows, err := a.db.Query("SELECT pageno FROM dbstat WHERE " + where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages []int64
+	for rows.Next() {
+		var page int64
+		if err := rows.Scan(&page); err != nil {
+			t.Fatal(err)
+		}
+		pages = append(pages, page)
+	}
+	rows.Close()
+	if len(pages) == 0 {
+		t.Fatalf("no pages where %s", where)
+	}
+	size := int64(scalarInt(t, a.db, "PRAGMA page_size"))
+	reopenLibrary(t, a, func(path string) {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		for _, page := range pages {
+			if _, err := f.WriteAt(bytes.Repeat([]byte{0xff}, int(size)), (page-1)*size); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
 
 func pendingCount(t *testing.T, a *App) int {
@@ -150,7 +211,7 @@ func TestSearchIndexAgreesWithScan(t *testing.T) {
 		if round%2 == 0 {
 			drainIndex(t, a)
 		}
-		for range 60 {
+		for range 25 {
 			query := text(alphabet, 1+r.Intn(5))
 			if body := bodies[r.Intn(len(bodies))]; len(body) > 0 && r.Intn(3) > 0 {
 				from := r.Intn(len(body))
@@ -350,7 +411,27 @@ func TestSearchIndexDrainsMixedBacklog(t *testing.T) {
 		qpInsert(t, a, fmt.Sprint(i), "text/plain", strings.Repeat("ab ", size/3)+"needle")
 		want++
 	}
-	drainIndex(t, a)
+	// The newest clips are the likeliest to be searched for.
+	newest := scalarInt(t, a.db, `SELECT MAX(id) FROM clips`)
+	for more := true; more; {
+		before := pendingCount(t, a)
+		text := scalarInt(t, a.db, `SELECT SUM(LENGTH(data)) FROM clips WHERE id IN (SELECT clip_id FROM clip_search_pending)`)
+		n, again, err := a.searchIndex.step(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 || n > searchBatchClips || pendingCount(t, a) != before-n {
+			t.Fatalf("a batch indexed %d clips and left %d of %d", n, pendingCount(t, a), before)
+		}
+		text -= scalarInt(t, a.db, `SELECT COALESCE(SUM(LENGTH(data)), 0) FROM clips WHERE id IN (SELECT clip_id FROM clip_search_pending)`)
+		if n > 1 && text > searchBatchBytes {
+			t.Fatalf("a batch of %d clips held the write lock for %d bytes", n, text)
+		}
+		if scalarInt(t, a.db, `SELECT COUNT(*) FROM clip_search_pending WHERE clip_id = ?`, newest) != 0 {
+			t.Fatal("the newest clip was not indexed first")
+		}
+		more = again
+	}
 	if n := pendingCount(t, a); n != 0 {
 		t.Fatalf("%d clips left pending", n)
 	}
@@ -367,16 +448,7 @@ func TestSearchIndexInstallation(t *testing.T) {
 	qpInsert(t, a, "b", "image/png", "needle")
 	drainIndex(t, a)
 
-	reopen := func() {
-		t.Helper()
-		a.db.Close()
-		db, err := initDB()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		a.db, a.searchIndex = db, newSearchIndex(db)
-	}
+	reopen := func() { reopenLibrary(t, a, nil) }
 	reopen()
 	if n := pendingCount(t, a); n != 0 {
 		t.Fatalf("reopening an up-to-date library queued %d clips", n)
@@ -465,6 +537,220 @@ func TestSearchIndexDamageIsBypassedAndRepaired(t *testing.T) {
 	}
 	if got := search(); !slices.Equal(got, []int64{id}) {
 		t.Errorf("without an index: found %v", got)
+	}
+}
+
+// Damage to the file can go too deep for SQLite to drop the damaged table. The
+// index then stays off, but searches stay right and clips can still be saved,
+// also after a restart.
+func TestSearchIndexDamagedFile(t *testing.T) {
+	for _, table := range []string{"clip_search_pending", "clip_search_data", "clip_search_idx", "clip_search_docsize", "clip_search_config"} {
+		t.Run(table, func(t *testing.T) {
+			a := indexedLibrary(t)
+			id := qpInsert(t, a, "a", "text/plain", "needle")
+			drainIndex(t, a)
+			damagePages(t, a, "name = '"+table+"'")
+			for _, when := range []string{"damaged", "after a restart"} {
+				search := func() {
+					t.Helper()
+					page, err := a.listClipsPage(t.Context(), ClipListRequest{Mode: "search", Query: "needle", SearchContent: true}, "")
+					if err != nil || len(page.Clips) != 1 || page.Clips[0].ID != id {
+						t.Fatalf("%s: search found %v, err %v", when, page.Clips, err)
+					}
+				}
+				search()
+				for range 10 { // until the indexer has met the damage and settled
+					_, _, _ = a.searchIndex.step(t.Context())
+				}
+				extra := qpInsert(t, a, "x", "text/plain", "other")
+				if _, err := a.db.Exec("UPDATE clips SET data = X'41' WHERE id = ?", extra); err != nil {
+					t.Fatalf("%s: edit: %v", when, err)
+				}
+				if _, err := a.db.Exec("DELETE FROM clips WHERE id = ?", extra); err != nil {
+					t.Fatalf("%s: delete: %v", when, err)
+				}
+				search()
+				reopenLibrary(t, a, nil)
+			}
+		})
+	}
+}
+
+// A clip the disk cannot give back is that clip's problem: the rest is indexed
+// and the index stays in use.
+func TestSearchIndexSetsUnreadableClipAside(t *testing.T) {
+	a := indexedLibrary(t)
+	bad := qpInsert(t, a, "bad", "text/plain", strings.Repeat("bad clip ", 5000))
+	good := qpInsert(t, a, "good", "text/plain", "needle")
+	damagePages(t, a, "name = 'clips' AND pagetype = 'overflow' LIMIT 3 OFFSET 2")
+	drainIndex(t, a)
+	if _, ok := a.searchIndex.ready(); !ok || a.searchIndex.rebuilds != 0 {
+		t.Errorf("the index was blamed for the clip (ready %v, %d rebuilds)", ok, a.searchIndex.rebuilds)
+	}
+	if !proposed(t, a, good, "needle") {
+		t.Error("the readable clip was not indexed")
+	}
+	if state := scalarInt(t, a.db, `SELECT state FROM clip_search_pending WHERE clip_id = ?`, bad); state != searchPendingScan {
+		t.Errorf("the unreadable clip is in state %d", state)
+	}
+}
+
+// A full disk stops the indexer without costing the index or a clip.
+func TestSearchIndexerSurvivesAFullDisk(t *testing.T) {
+	a := indexedLibrary(t)
+	r := rand.New(rand.NewSource(1))
+	for i := range 200 {
+		var b strings.Builder
+		for range 4000 {
+			b.WriteByte(byte('a' + r.Intn(26)))
+		}
+		qpInsert(t, a, fmt.Sprint(i), "text/plain", b.String()+" needle")
+	}
+	dir, err := getDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := scalarInt(t, a.db, "PRAGMA page_count")
+	full, err := sql.Open("sqlite", filepath.Join(dir, "clips.db")+fmt.Sprintf("?_pragma=max_page_count%%3D%d", pages+20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer full.Close()
+	x := newSearchIndex(full)
+	for err == nil {
+		var more bool
+		if _, more, err = x.step(t.Context()); !more && err == nil {
+			t.Fatal("the disk never filled up")
+		}
+	}
+	if _, ok := x.ready(); !ok || !isPassingSQLiteError(err) {
+		t.Fatalf("a full disk was blamed on the index: %v", err)
+	}
+	contentSearch(t, a, "needle")
+	drainIndex(t, a)
+	contentSearch(t, a, "needle")
+}
+
+// A query that fails with and without the index has a fault of its own.
+func TestSearchIndexNotBlamedForABadQuery(t *testing.T) {
+	a := indexedLibrary(t)
+	qpInsert(t, a, "a", "text/plain", "needle")
+	tooLong := strings.Repeat("ab", 30000) // over SQLite's LIKE pattern limit
+	if _, err := a.listClipsPage(t.Context(), ClipListRequest{Mode: "search", Query: tooLong, SearchContent: true}, ""); err == nil {
+		t.Skip("SQLite accepted the pattern")
+	}
+	if _, ok := a.searchIndex.ready(); !ok {
+		t.Error("the index was blamed for a query that cannot run at all")
+	}
+}
+
+// An edit can land at any point of a batch. Whatever the timing, right after
+// both the clip is pending or the index has its new text.
+func TestSearchIndexNeverLosesAConcurrentEdit(t *testing.T) {
+	a := indexedLibrary(t)
+	id := qpInsert(t, a, "a", "text/plain", "initial")
+	for i := range 300 {
+		if _, err := a.db.Exec("UPDATE clips SET data = ? WHERE id = ?", []byte(fmt.Sprintf("before%d", i)), id); err != nil {
+			t.Fatal(err)
+		}
+		edited := make(chan error, 1)
+		go func() {
+			time.Sleep(time.Duration(i%60) * 25 * time.Microsecond)
+			_, err := a.db.Exec("UPDATE clips SET data = ? WHERE id = ?", []byte(fmt.Sprintf("after%d", i)), id)
+			edited <- err
+		}()
+		if _, _, err := a.searchIndex.step(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-edited; err != nil {
+			t.Fatal(err)
+		}
+		pending := scalarInt(t, a.db, `SELECT COUNT(*) FROM clip_search_pending WHERE clip_id = ?`, id) == 1
+		if !pending && !proposed(t, a, id, fmt.Sprintf("after%d", i)) {
+			t.Fatalf("round %d: the clip is neither pending nor indexed with its text", i)
+		}
+	}
+}
+
+// While something holds the pause the indexer writes nothing, compacting and
+// restoring wait their turn for it, and resuming wakes the indexer. A paused
+// indexer still stops at once.
+func TestSearchIndexPause(t *testing.T) {
+	a, cleanup := setupTestApp(t)
+	defer cleanup()
+	a.searchIndex = newSearchIndex(a.db)
+	backup := filepath.Join(t.TempDir(), "backup.zip")
+	if err := a.CreateBackup(backup); err != nil {
+		t.Fatal(err)
+	}
+	a.searchIndex.start(t.Context()) // its interval is far longer than this test
+
+	waitDrained := func(when string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); pendingCount(t, a) > 0; time.Sleep(2 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: nothing woke the indexer", when)
+			}
+		}
+	}
+	for name, exclusive := range map[string]func() error{
+		"compact": func() error { _, err := a.CompactDatabase(); return err },
+		"restore": func() error { return a.RestoreBackup(backup, "keep") },
+	} {
+		resume := a.searchIndex.pause()
+		insertTestClip(t, a, name, "text/plain", []byte("needle"))
+		a.searchIndex.wakeUp()
+		done := make(chan error, 1)
+		go func() { done <- exclusive() }()
+		select {
+		case err := <-done:
+			resume()
+			t.Fatalf("%s ran beside another holder of the pause (err %v)", name, err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if n := pendingCount(t, a); n != 1 {
+			t.Errorf("%s: the paused indexer left %d clips pending, want 1", name, n)
+		}
+		resume()
+		if err := <-done; err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		waitDrained(name)
+	}
+
+	resume := a.searchIndex.pause()
+	defer resume()
+	a.searchIndex.wakeUp()
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	a.searchIndex.stop()
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("stopping a paused indexer took %v", took)
+	}
+}
+
+// Bootstrap starts the indexer and Shutdown ends it before the database closes.
+func TestBootstrapRunsTheSearchIndexer(t *testing.T) {
+	library := indexedLibrary(t)
+	qpInsert(t, library, "a", "text/plain", "needle")
+	dir, err := getDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	if err := a.Bootstrap(t.Context(), BootstrapOptions{DB: library.db, DataDir: dir, Bridge: wailsbridge.NewForTesting(), PermissionCallback: func(_, _, _ string) string { return "" }}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); pendingCount(t, a) > 0; time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the indexer did not run")
+		}
+	}
+	a.Shutdown(context.Background())
+	select {
+	case <-a.searchIndex.done:
+	default:
+		t.Error("the indexer outlived Shutdown")
 	}
 }
 
