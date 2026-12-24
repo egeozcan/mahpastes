@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"go-clipboard/internal/wailsbridge"
 )
 
@@ -770,6 +772,28 @@ func TestSearchIndexIgnoresStaleAndPassingFailures(t *testing.T) {
 	a.searchIndex.queryFailed(gen, broken)
 	if _, ok := a.searchIndex.ready(); !ok {
 		t.Fatal("a report about the previous index broke the new one")
+	}
+}
+
+// Which errors are worth waiting out. A read that fails for good must not be
+// one of them: the triggers would go on writing to a page nobody can read, and
+// no text clip could be saved.
+func TestPassingSQLiteErrors(t *testing.T) {
+	for code, want := range map[int]bool{
+		sqlite3.SQLITE_BUSY:            true,
+		sqlite3.SQLITE_BUSY_SNAPSHOT:   true,
+		sqlite3.SQLITE_FULL:            true,
+		sqlite3.SQLITE_IOERR_WRITE:     true,
+		sqlite3.SQLITE_IOERR_READ:      false,
+		sqlite3.SQLITE_IOERR_DATA:      false,
+		sqlite3.SQLITE_CORRUPT:         false,
+		sqlite3.SQLITE_CORRUPT_VTAB:    false,
+		sqlite3.SQLITE_ERROR:           false,
+		sqlite3.SQLITE_IOERR_CORRUPTFS: false,
+	} {
+		if got := isPassingSQLiteCode(code); got != want {
+			t.Errorf("code %d: passing = %v, want %v", code, got, want)
+		}
 	}
 }
 

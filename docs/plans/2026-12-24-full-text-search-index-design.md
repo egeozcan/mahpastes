@@ -21,8 +21,8 @@ extracted from images), so the scan has to go first.
 
 ## Goals
 
-1. Content search cost follows the number of matches, not the size of the
-   library.
+1. Content search cost follows how many clips in the library match, not how much
+   text it holds.
 2. **The index never changes results.** Same clips, same order, same totals as
    the scan it replaces, at every moment, including while it is being built.
 3. No write path has to know the index exists. About twenty statements in the
@@ -167,6 +167,12 @@ three:
 | `xyzzy nothere` | 0 | 89 ms | 9 ms |
 | `return err`, nothing indexed yet | 437 | 127 ms | 133 ms |
 
+What a query costs does not shrink with other filters: the index is asked about
+the whole library first. So text that most clips share gains little, and inside
+a small folder or tag it can take longer than a scan of those few clips did. In
+200,000 near-identical JSON clips, 80 characters that all of them contain took
+1.9 s instead of 1.2 s, and 0.4 s instead of 0.04 s in a 10-clip folder.
+
 The remaining 9 ms is the walk over the listing index, which matches names and
 types. Quick Paste behaves the same (98 ms to 10 ms for no match).
 
@@ -222,7 +228,7 @@ nothing else happens. The newer version picks up from there.
 | Failure | Result |
 |---|---|
 | Index cannot be created | Logged. Search scans, as before this change |
-| Indexed query fails, scan succeeds | The scan's result is returned. If the error is not a passing one (busy, I/O, full disk), the index is dropped and rebuilt in the background, at most three times per run |
+| Indexed query fails, scan succeeds | The scan's result is returned. If the error is not a passing one (busy, full disk, failed write), the index is dropped and rebuilt in the background, at most three times per run |
 | Index is so damaged that SQLite cannot drop it, or it keeps failing | The triggers are removed, because one that writes to a damaged table would block saving. Search scans, and the next start tries again |
 | Scan fails too | The error is returned; the index is not blamed |
 | Indexer batch fails | Rolled back and retried; clips stay pending, so results stay right |

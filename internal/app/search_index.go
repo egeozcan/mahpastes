@@ -319,10 +319,17 @@ func isPassingSQLiteError(err error) bool {
 		return true
 	}
 	var se *sqlite.Error
-	if !errors.As(err, &se) {
+	return errors.As(err, &se) && isPassingSQLiteCode(se.Code())
+}
+
+func isPassingSQLiteCode(code int) bool {
+	switch code {
+	case sqlite3.SQLITE_IOERR_READ, sqlite3.SQLITE_IOERR_SHORT_READ, sqlite3.SQLITE_IOERR_DATA, sqlite3.SQLITE_IOERR_CORRUPTFS:
+		// The bytes cannot be read back, which waiting does not fix. SQLite
+		// reports a bad sector as corruption on Unix, but like this on Windows.
 		return false
 	}
-	switch se.Code() & 0xff {
+	switch code & 0xff {
 	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_NOMEM,
 		sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY:
 		return true
