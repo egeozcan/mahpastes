@@ -44,6 +44,10 @@ func (a *App) CompactDatabase() (CompactResult, error) {
 	if err != nil {
 		return CompactResult{}, err
 	}
+	// Keep the search indexer off the database for the duration, and merge its
+	// index first so VACUUM hands back what deleted clips left in it.
+	defer a.searchIndex.pause()()
+	a.searchIndex.optimize()
 	if _, err := a.db.Exec(`VACUUM`); err != nil {
 		return CompactResult{Before: before}, fmt.Errorf("vacuum: %w", err)
 	}

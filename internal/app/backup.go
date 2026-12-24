@@ -1024,6 +1024,8 @@ func (a *App) RestoreBackup(backupPath, identityPolicy string) (err error) {
 	//     watcher import parked at RLock cannot hold anything Stop needs.
 	//     The deferred Start never queues behind a pass Stop left behind:
 	//     the refresh lock is per generation.
+	//   - searchIndex.pause waits for the indexer's current batch, or for a
+	//     compaction holding the same pause. Both only use the DB handle.
 	//   - No reader holds the read lock while waiting on the writer: readers
 	//     take it first and only then touch the DB, the hook gate, or files.
 	//     In particular the tag mutations release it before EmitEvent, so no
@@ -1187,6 +1189,11 @@ func (a *App) RestoreBackup(backupPath, identityPolicy string) (err error) {
 		}
 		err = fmt.Errorf("backup restored, but sharing is now disabled because the share manager could not be restarted (restarting the app may recover it): %w", rerr)
 	}()
+
+	// The search indexer would only wait on the transaction below and time out.
+	// Replacing the rows marks every clip for it (search_index.go); it starts
+	// on them once this returns.
+	defer a.searchIndex.pause()()
 
 	// Write lock first: an adopting restore reads this install's share heads
 	// before its first DELETE, and from a plain Begin that DELETE would have

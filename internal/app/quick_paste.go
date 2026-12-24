@@ -40,8 +40,8 @@ var quickVisible = `c.is_archived = 0 AND (c.expires_at IS NULL OR c.expires_at 
  SELECT child.id FROM tags child JOIN tags root ON child.id = root.id OR ` + underTagColSQL("child.name", "root.name") + `
  WHERE root.id IN (SELECT value FROM json_each((SELECT value FROM settings WHERE key='hidden_tags')))))`
 
-func quickPasteSQL(query string) (string, []any) {
-	clause, args := buildClipSearchClause(&clipSearchSpec{Query: query, InContent: true})
+func quickPasteSQL(query string, indexed bool) (string, []any) {
+	clause, args := buildClipSearchClause(&clipSearchSpec{Query: query, InContent: true, Indexed: indexed})
 	score := `(c.id = (SELECT c.id FROM clips c INDEXED BY ` + clipListingIndex + ` WHERE ` + quickVisible + `
 		ORDER BY c.created_at DESC, c.id DESC LIMIT 1))`
 	preview := clipPreviewExpr("src.")
@@ -71,7 +71,17 @@ func (a *App) QuickPasteSearch(ctx context.Context, query string) ([]QuickPasteC
 	if len(query) > 1024 {
 		return nil, errors.New("Search is too long. Try a shorter phrase.")
 	}
-	stmt, args := quickPasteSQL(query)
+	var out []QuickPasteClip
+	err := a.withSearchIndex(ctx, clipSearchSpec{Query: query, InContent: true}, func(indexed bool) error {
+		var err error
+		out, err = a.quickPasteRows(ctx, query, indexed)
+		return err
+	})
+	return out, err
+}
+
+func (a *App) quickPasteRows(ctx context.Context, query string, indexed bool) ([]QuickPasteClip, error) {
+	stmt, args := quickPasteSQL(query, indexed)
 	rows, err := a.db.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, err

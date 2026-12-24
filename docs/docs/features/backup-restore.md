@@ -68,6 +68,7 @@ The database has two separate settings tables: `settings` (stores watch folder p
 |------|--------|
 | `app_settings` table | App preferences are not part of the backup scope |
 | `api_keys` table | API keys are not part of the backup scope (re-create after restore) |
+| Search index | Rebuilt from the restored clips |
 | `clip_metadata` table | Not exported -- metadata key-value pairs are lost on restore |
 | Sensitive `settings` rows | Any row in the `settings` table whose key contains `api_key`, `secret`, `password`, or `token` is filtered out. A restore leaves the target machine's own rows of this kind as they are |
 | Machine-local `settings` rows | `api_autostart`, `api_port`, `os_notifications` ([System Notifications](./notifications)) and the release check's own records (`update_check_last`, `update_check_found`) stay with the machine they were set on: a backup never carries them and a restore leaves the target machine's own values as they are |

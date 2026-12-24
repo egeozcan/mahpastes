@@ -318,6 +318,31 @@ END;
 
 **Retention:** revoking is a soft delete (`is_revoked = 1` plus a `revoked_at` stamp) so the revocation stays visible in the key list. Authentication rejects the key immediately — every lookup filters `is_revoked = 0`. The row itself is hard-deleted by `purgeRevokedAPIKeys` in `StartCleanupJob` once `revoked_at` is more than `revokedKeyRetentionDays` (7) old. Rows with a NULL `revoked_at` are never purged; `initDB` backfills the stamp on upgrade so pre-existing revoked keys get a full retention window rather than vanishing at once.
 
+### clip_search and clip_search_pending
+
+The index behind **Search file contents**, Quick Paste and `search_content` in the REST API.
+
+```sql
+CREATE VIRTUAL TABLE clip_search USING fts5(
+    body, content='', contentless_delete=1, tokenize='trigram', detail='none');
+
+CREATE TABLE clip_search_pending (
+    clip_id INTEGER PRIMARY KEY,
+    state   INTEGER NOT NULL DEFAULT 0
+);
+```
+
+`clip_search` records which clips contain each three-character sequence; its rowid is the clip ID, and it does not store the text itself. SQLite adds its own `clip_search_*` tables next to it.
+
+`clip_search_pending` lists the clips that `clip_search` does not describe. Triggers on `clips` add a clip when its text or type changes or it is deleted, and a background task indexes it.
+
+| `state` | Meaning |
+|---------|---------|
+| `0` | Waiting to be indexed |
+| `1` | Not indexed, read on every search: over 256 KiB of text, or unreadable |
+
+A search reads the text of clips that either table names, so results never depend on how far indexing has got. Both tables are rebuilt from `clips` when they are missing or their definition changes, and neither is part of a backup.
+
 ## Schema Migrations
 
 Migrations are handled inline in `initDB()`:

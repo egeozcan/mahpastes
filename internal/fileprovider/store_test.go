@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -707,5 +708,39 @@ func TestWorkingSetExpiresLegacyCursors(t *testing.T) {
 	}
 	if _, err := s.Changes(context.Background(), "working", anchor); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The app opens the store at launch, while other goroutines write (the search
+// indexer, a watched folder). It has to wait for the write lock: reading first
+// and writing later in the same transaction fails at once with SQLITE_BUSY,
+// whatever the busy timeout, and the mount is then missing until the user
+// retries.
+func TestOpenWaitsForAnotherWriter(t *testing.T) {
+	_, db := testStore(t)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("DELETE FROM clips WHERE 0"); err != nil {
+		t.Fatal(err)
+	}
+	opened := make(chan error, 1)
+	go func() {
+		_, err := Open(context.Background(), db)
+		opened <- err
+	}()
+	select {
+	case err := <-opened:
+		t.Errorf("Open did not wait for the write lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if !t.Failed() {
+		if err := <-opened; err != nil {
+			t.Errorf("Open after the other writer finished: %v", err)
+		}
 	}
 }

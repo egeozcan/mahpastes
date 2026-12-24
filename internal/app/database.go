@@ -422,6 +422,12 @@ func initDB() (*sql.DB, error) {
 		log.Printf("Warning: library version counter unavailable: %v", err)
 	}
 
+	// Without it content search scans every text clip, as it did before the
+	// index existed.
+	if err := ensureSearchIndex(db); err != nil {
+		log.Printf("Warning: search index unavailable: %v", err)
+	}
+
 	// Promote legacy Markdown clips whose MIME type was supplied inconsistently
 	// by browsers, operating systems, or API clients.
 	if err := promoteMarkdownClipTypes(db); err != nil {

@@ -65,10 +65,12 @@ func TestQuickPasteSearch(t *testing.T) {
 	if _, err := a.QuickPasteSearch(ctx, "abc"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
-	for _, q := range []string{"", "hi"} {
-		stmt, args := quickPasteSQL(q)
-		if past := clipsColumnsReadPastBlob(t, a.db, stmt, args...); len(past) > 0 {
-			t.Errorf("read past blob: %v", past)
+	for _, q := range []string{"", "hi", "needle"} {
+		for _, indexed := range []bool{false, true} {
+			stmt, args := quickPasteSQL(q, indexed)
+			if past := clipsColumnsReadPastBlob(t, a.db, stmt, args...); len(past) > 0 {
+				t.Errorf("%q (indexed %v) read past blob: %v", q, indexed, past)
+			}
 		}
 	}
 }

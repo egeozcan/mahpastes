@@ -161,6 +161,8 @@ After deleting clips, the database file doesn't automatically shrink. To reclaim
 sqlite3 ~/Library/Application\ Support/mahpastes/clips.db "VACUUM"
 ```
 
+The content search index is part of the database file. It takes about a third of the size of your text and JSON clips, and up to as much again as the clips themselves when most of them are short.
+
 ### Complete Reset
 
 To start fresh:
