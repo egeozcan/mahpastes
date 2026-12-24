@@ -12,8 +12,8 @@ every Quick Paste keystroke and every `mp clip list --search` runs
 CAST(c.data AS TEXT) LIKE '%query%'
 ```
 
-over the bytes of every text and JSON clip. On 80 MB of text (25,755 clips of
-4 KB) that takes 160–640 ms per keystroke, and it grows with the library. A
+over the bytes of every text and JSON clip. On 42 MB of text that takes
+80–130 ms per keystroke, on 80 MB 120–640 ms, and it grows with the library. A
 query that matches nothing is as slow as one that matches everything.
 
 The library is about to grow faster (automatic clipboard history, text
@@ -100,16 +100,14 @@ index, which every listing already walks.
 **Tokenizer: trigram.** Search is a substring match (`voic` finds `invoice`,
 `_100%` finds itself), which word tokenizers cannot do.
 
-**`detail='none'`, verified against the text.** Measured on the same 80 MB:
+**`detail='none'`, verified against the text.** On 80 MB of source code and
+documentation (25,755 clips of up to 4 KB):
 
-| | Index size | Build | `the` (19,340 hits) | `return err` (2,463) | no match |
-|---|---|---|---|---|---|
-| Scan (today) | — | — | 157–181 ms | 334–524 ms | 198–292 ms |
-| `detail=full` | 173 MB (2.16×) | 55 s | 100 ms | 125 ms | 0.7 ms |
-| `detail=column` | 69 MB (0.86×) | 40 s | 78 ms | 80 ms | 0.9 ms |
-| **`detail=none`** | **25 MB (0.32×)** | **33 s** | **88 ms** | **81 ms** | **2.3 ms** |
-
-(All rows except the scan include the check against the text.)
+| | Index size | Build |
+|---|---|---|
+| `detail=full` | 173 MB (2.16×) | 55 s |
+| `detail=column` | 69 MB (0.86×) | 40 s |
+| **`detail=none`** | **25 MB (0.32×)** | **33 s** |
 
 `none` stores only which clips contain each trigram, not where. A query becomes
 the AND of its trigrams, which can propose clips that contain all the pieces
@@ -139,10 +137,15 @@ over ASCII, accented, CJK, emoji, invalid UTF-8 and NUL-ridden text.
 the gallery, REST, `mp` and Quick Paste all change with it:
 
 ```sql
-(text-like AND (c.id IN (SELECT rowid FROM clip_search WHERE clip_search MATCH ?)
-             OR c.id IN (SELECT clip_id FROM clip_search_pending))
- AND CAST(c.data AS TEXT) LIKE ? ESCAPE '\')
+CASE WHEN text-like AND (
+         c.id IN (SELECT rowid FROM clip_search WHERE clip_search MATCH ?)
+         OR c.id IN (SELECT clip_id FROM clip_search_pending))
+     THEN CAST(c.data AS TEXT) LIKE ? ESCAPE '\' ELSE 0 END
 ```
+
+It is a `CASE` because the order matters. Given `A AND B` where only `A` holds a
+subquery, SQLite evaluates `B` first: written with `AND`, this read every clip,
+images included, before asking the index. A test checks the compiled program.
 
 One statement means one snapshot: the index and the pending table are always
 read as of the same commit.
@@ -151,6 +154,21 @@ The scan is used unchanged when the index cannot help: fewer than three
 characters, a NUL or invalid UTF-8 in the query, or no usable index. Long
 queries use at most 32 trigrams, spread across the query. The check makes any
 subset correct.
+
+Measured through the gallery's listing on 11,743 text clips (42 MB), best of
+three:
+
+| Query | Matches | Scan | Index |
+|---|---|---|---|
+| `the` | 6,097 | 97 ms | 52 ms |
+| `func ` | 7,059 | 78 ms | 51–76 ms |
+| `return err` | 437 | 127 ms | 26 ms |
+| `http://www.apache.org` | 41 | 87 ms | 9 ms |
+| `xyzzy nothere` | 0 | 89 ms | 9 ms |
+| `return err`, nothing indexed yet | 437 | 127 ms | 133 ms |
+
+The remaining 9 ms is the walk over the listing index, which matches names and
+types. Quick Paste behaves the same (98 ms to 10 ms for no match).
 
 ### Indexer
 
@@ -168,9 +186,12 @@ a crash leaves either all of it or none.
 - The write lock is held for one batch. The indexer then sleeps at least as
   long as the batch took, so a first build of a large library never holds more
   than half of the write time.
-- Clips over 1 MiB of text are marked `state = 1` and scanned on each search.
-  Indexing one would hold the lock for about half a second per MiB, while
-  scanning it costs about 5 ms.
+- In the measurement above a batch held the lock for 28 ms at the median and
+  247 ms at worst. The whole library took 11 s of indexing.
+- Clips over 256 KiB of text are marked `state = 1` and scanned on each search.
+  Dense text (base64, CJK) takes up to a second per MiB to index with the lock
+  held, while scanning takes about 3 ms per MiB. At 256 KiB one clip holds the
+  lock for about a quarter of a second.
 - `SQLITE_BUSY` is normal (a restore, a compaction). The batch rolls back and is
   retried on the next round.
 
@@ -193,7 +214,7 @@ nothing else happens. The newer version picks up from there.
 
 | Failure | Result |
 |---|---|
-| Index cannot be created | Logged. Search scans, as before this change |
+| Index cannot be created, or is so damaged that SQLite cannot drop it | Logged. Search scans, as before this change |
 | Indexed query fails, scan succeeds | The scan's result is returned. If the error is not a passing one (busy, I/O, full disk), the index is dropped and rebuilt in the background, at most three times per run |
 | Scan fails too | The error is returned; the index is not blamed |
 | Indexer batch fails | Rolled back and retried; clips stay pending, so results stay right |
@@ -240,6 +261,8 @@ clip can stay on disk until space is reused. **Compact database** removes both.
   the gallery and Quick Paste, before, during and after indexing.
 - **Every kind of write:** insert, edit, type change both ways, delete, id
   reuse, restore, grow past and shrink below the size limit.
+- **Speed:** the compiled query asks the index before it reads a clip. Results
+  are right either way, so parity tests cannot notice.
 - **Lifecycle:** upgrade of a library without the index, changed definition,
   dropped trigger, stop during a build, restore and compaction with the indexer
   running, all under `-race`.

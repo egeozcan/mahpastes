@@ -44,11 +44,12 @@ const (
 	searchPendingTooLarge = 1 // over maxIndexedTextBytes: scanned on every search
 )
 
-// maxIndexedTextBytes is the largest text the indexer takes on. Indexing holds
-// the write lock for roughly half a second per MiB, while scanning one such
-// clip takes about 5 ms per search. A clip stays marked too large until it
-// changes, so raising this only speeds up clips edited afterwards.
-const maxIndexedTextBytes = 1 << 20
+// maxIndexedTextBytes is the largest text the indexer takes on. A clip is
+// indexed under the write lock, at up to a second per MiB for dense text
+// (base64, CJK), and every save waits for it. Scanning takes about 3 ms per
+// MiB. A clip stays marked too large until it changes, so raising this only
+// speeds up clips edited afterwards.
+const maxIndexedTextBytes = 256 << 10
 
 const (
 	searchBatchClips = 64
@@ -142,7 +143,9 @@ func ensureSearchIndex(db *sql.DB) error {
 // leaves either the old index or the new one, never triggers without their
 // table.
 func installSearchIndex(db *sql.DB) error {
-	tx, err := beginWriteTx(db, "clips")
+	// Not clips: any write to it needs the pending table its triggers name, and
+	// that may be what is missing.
+	tx, err := beginWriteTx(db, "settings")
 	if err != nil {
 		return err
 	}

@@ -164,6 +164,57 @@ func TestSearchIndexAgreesWithScan(t *testing.T) {
 	}
 }
 
+// The point of the index is that a clip it rules out is never read. SQLite
+// chooses the order in which it evaluates an AND and once read every clip,
+// images included, before asking the index, with correct results. So this checks
+// the compiled program: the index lookup comes before the first read of data.
+func TestIndexedSearchAsksTheIndexBeforeReadingClips(t *testing.T) {
+	a := indexedLibrary(t)
+	for i := range 50 {
+		qpInsert(t, a, fmt.Sprint(i), "text/plain", "some text")
+	}
+	drainIndex(t, a)
+	clause, args := buildClipSearchClause(&clipSearchSpec{Query: "needle", InContent: true, Indexed: true})
+	for _, analyzed := range []bool{false, true} {
+		if analyzed {
+			if _, err := a.db.Exec("ANALYZE"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		root := scalarInt(t, a.db, `SELECT rootpage FROM sqlite_master WHERE name = 'clips'`)
+		dataColumn := scalarInt(t, a.db, `SELECT cid FROM pragma_table_info('clips') WHERE name = 'data'`)
+		rows, err := a.db.Query("EXPLAIN SELECT c.id FROM clips c INDEXED BY "+clipListingIndex+" WHERE c.is_archived = 0"+clause, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		table := int64(-1)
+		var order []string
+		for rows.Next() {
+			var addr, p1, p2, p3, p5 sql.NullInt64
+			var op string
+			var p4, comment sql.NullString
+			if err := rows.Scan(&addr, &op, &p1, &p2, &p3, &p4, &p5, &comment); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case op == "OpenRead" && p2.Int64 == int64(root):
+				table = p1.Int64
+			case op == "Column" && p1.Int64 == table && p2.Int64 == int64(dataColumn):
+				order = append(order, "data")
+			case op == "VFilter":
+				order = append(order, "index")
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		if !slices.Equal(order, []string{"index", "data"}) {
+			t.Errorf("analyzed %v: evaluates %v, want the index before the data", analyzed, order)
+		}
+	}
+}
+
 // Every way a clip's text can change reaches the index, whoever writes it.
 func TestSearchIndexFollowsWrites(t *testing.T) {
 	a := indexedLibrary(t)
@@ -294,7 +345,7 @@ func TestSearchIndexDrainsMixedBacklog(t *testing.T) {
 			size = searchBatchBytes - 1
 		}
 		if i%33 == 0 {
-			size = searchBatchBytes * 2
+			size = (searchBatchBytes + maxIndexedTextBytes) / 2
 		}
 		qpInsert(t, a, fmt.Sprint(i), "text/plain", strings.Repeat("ab ", size/3)+"needle")
 		want++
@@ -332,10 +383,12 @@ func TestSearchIndexInstallation(t *testing.T) {
 	}
 
 	for name, damage := range map[string][]string{
-		"no index":         {"DROP TRIGGER clip_search_insert", "DROP TRIGGER clip_search_update", "DROP TRIGGER clip_search_delete", "DROP TABLE clip_search_pending", "DROP TABLE clip_search"},
-		"other tokenizer":  {"DROP TABLE clip_search", "CREATE VIRTUAL TABLE clip_search USING fts5(body)"},
-		"missing trigger":  {"DROP TRIGGER clip_search_update"},
-		"no pending table": {"DROP TRIGGER clip_search_insert", "DROP TRIGGER clip_search_update", "DROP TRIGGER clip_search_delete", "DROP TABLE clip_search_pending"},
+		"no index":        {"DROP TRIGGER clip_search_insert", "DROP TRIGGER clip_search_update", "DROP TRIGGER clip_search_delete", "DROP TABLE clip_search_pending", "DROP TABLE clip_search"},
+		"other tokenizer": {"DROP TABLE clip_search", "CREATE VIRTUAL TABLE clip_search USING fts5(body)"},
+		"missing trigger": {"DROP TRIGGER clip_search_update"},
+		// Its triggers stay, so until the next start no clip can be saved.
+		"lost pending table": {"DROP TABLE clip_search_pending"},
+		"no pending table":   {"DROP TRIGGER clip_search_insert", "DROP TRIGGER clip_search_update", "DROP TRIGGER clip_search_delete", "DROP TABLE clip_search_pending"},
 	} {
 		for _, stmt := range damage {
 			if _, err := a.db.Exec(stmt); err != nil {

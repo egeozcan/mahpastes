@@ -1104,16 +1104,23 @@ func buildClipSearchClause(search *clipSearchSpec) (string, []interface{}) {
 	}
 	args := []interface{}{pattern, pattern}
 	if search.InContent {
-		candidates := ""
+		contains := `CAST(c.data AS TEXT) LIKE ? ESCAPE '\'`
 		if match := searchIndexMatch(query); search.Indexed && match != "" {
 			// Pending clips are the ones the index does not describe yet; one
 			// statement reads both tables from one snapshot.
-			candidates = ` AND (c.id IN (SELECT rowid FROM ` + searchIndexTable + ` WHERE ` + searchIndexTable + ` MATCH ?)
-				OR c.id IN (SELECT clip_id FROM ` + searchPendingTable + `))`
-			args = append(args, match)
+			//
+			// It has to be a CASE. Of an AND whose left side has a subquery,
+			// SQLite evaluates the right side first, which here would read
+			// every clip in the library, images included.
+			terms = append(terms, `CASE WHEN `+textClipSQL("c.")+` AND (
+				c.id IN (SELECT rowid FROM `+searchIndexTable+` WHERE `+searchIndexTable+` MATCH ?)
+				OR c.id IN (SELECT clip_id FROM `+searchPendingTable+`))
+				THEN `+contains+` ELSE 0 END`)
+			args = append(args, match, pattern)
+		} else {
+			terms = append(terms, `(`+textClipSQL("c.")+` AND `+contains+`)`)
+			args = append(args, pattern)
 		}
-		terms = append(terms, `(`+textClipSQL("c.")+candidates+` AND CAST(c.data AS TEXT) LIKE ? ESCAPE '\')`)
-		args = append(args, pattern)
 	}
 	return "\n\t\t  AND (" + strings.Join(terms, " OR ") + ")", args
 }

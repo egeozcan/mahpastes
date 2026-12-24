@@ -339,7 +339,7 @@ CREATE TABLE clip_search_pending (
 | `state` | Meaning |
 |---------|---------|
 | `0` | Waiting to be indexed |
-| `1` | Over 1 MiB of text: not indexed, read on every search |
+| `1` | Over 256 KiB of text: not indexed, read on every search |
 
 A search reads the text of clips that either table names, so results never depend on how far indexing has got. Both tables are rebuilt from `clips` when they are missing or their definition changes, and neither is part of a backup.
 
