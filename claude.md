@@ -198,6 +198,7 @@ mahpastes/
 ├── clipboard_windows.go  # Windows clipboard via PowerShell
 ├── clipboard_other.go    # Unsupported platform stub
 ├── database.go           # SQLite operations
+├── search_index.go       # Content search index (FTS5) and its background indexer
 ├── desktop_lifecycle.go  # Quit prompt, SIGTERM/SIGINT quit, keep running, launch at login bindings
 ├── main.go               # Entry point
 ├── native_drag_darwin.go # macOS native file drag via CGo
@@ -715,6 +716,30 @@ routes to `handleListClipsViaApp` → `SearchClips`. The *presence* of
 `search_content` picks that path, so `search` on its own keeps the older
 preview-only post-filter the `mp` CLI relies on. "Show hidden" needs no param —
 it is the absence of `hidden` ones.
+
+**The search index** (`search_index.go`, design:
+`docs/plans/2026-12-24-full-text-search-index-design.md`) speeds up the content
+match for the gallery, REST, `mp` and Quick Paste. It must never change a
+result. `clip_search` (FTS5, trigram, contentless, `detail=none`, rowid = clip
+id) proposes clips, `clip_search_pending` adds the ones it does not describe
+yet, and `buildClipSearchClause` checks every candidate with the same `LIKE` a
+scan uses. Rules:
+
+- Triggers on `clips` mark changed text clips pending, for every writer. They
+  write only the plain pending table, never `clip_search`: indexing in a save
+  would slow it, a damaged index would block saving, and FTS5 writes in a
+  trigger can move `last_insert_rowid()`. New code that writes clips needs to do
+  nothing.
+- The indexer (one goroutine, `Bootstrap` to `Shutdown`) works in small write
+  transactions and reads the clips inside them. Hold `searchIndex.pause()`
+  around long exclusive database work, as `RestoreBackup` and `CompactDatabase`
+  do; it is not reentrant.
+- Run a query that may use the index through `App.withSearchIndex`, which falls
+  back to the scan and has a broken index rebuilt.
+- `searchIndexSchema` is its own version: any change to that SQL rebuilds the
+  index of existing libraries at the next start. What counts as text is
+  `textClipSQL`, shared by the triggers and the search.
+- Neither table belongs in `backupTables`: a restore marks every clip pending.
 
 **Superseded loads are cancelled.** Each desktop gallery has one load at a
 time, so a content search still scanning for an older keystroke stops. The

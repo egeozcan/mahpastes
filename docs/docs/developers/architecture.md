@@ -65,6 +65,7 @@ mahpastes is built using Wails, a framework for building desktop applications wi
 main.go                  Entry point, Wails setup
 app.go                   Core application logic, API methods
 database.go              SQLite setup, schema, migrations
+search_index.go          Content search index and background indexer
 watcher.go               Folder watching, file import
 backup.go                ZIP backup and restore
 clipboard_service.go     Clipboard copy service (Wails-bound)

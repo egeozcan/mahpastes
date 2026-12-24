@@ -12,6 +12,7 @@ The backend is written in Go using the Wails framework. It handles data storage,
 ├── main.go                  Entry point, Wails configuration
 ├── app.go                   Core application logic, exposed APIs
 ├── database.go              SQLite setup and migrations
+├── search_index.go          Content search index and background indexer
 ├── watcher.go               File system watching
 ├── backup.go                ZIP backup and restore
 ├── plugin_service.go        Plugin frontend API (Wails-bound)

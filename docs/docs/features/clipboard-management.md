@@ -372,7 +372,9 @@ The sliders button inside the search box opens two options that widen a search
 beyond the cards on screen:
 
 - **Search file contents** — looks inside text and JSON clips, not just their
-  names. This option is remembered between sessions.
+  names. This option is remembered between sessions. An index keeps it fast in
+  large libraries. mahpastes builds it in the background, and searches find
+  everything while it does.
 - **Show hidden clips** — includes clips carrying a [hidden tag](./tags.md).
   Results that only appear because of this are dimmed. The option resets to off
   each time mahpastes starts, so hidden stays hidden by default.

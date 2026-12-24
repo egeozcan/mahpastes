@@ -213,6 +213,8 @@ func TestClipListingQueriesNeverReadPastBlob(t *testing.T) {
 				listing{"folder " + tag, a.buildClipListQuery(true, []int64{parent.ID}, []int64{child.ID}, sortField, dir, false, nil, false)},
 				listing{"untagged " + tag, a.buildClipListQuery(false, nil, nil, sortField, dir, false, nil, true)},
 				listing{"search " + tag, a.buildClipListQuery(false, nil, nil, sortField, dir, true, &clipSearchSpec{Query: "rep"}, false)},
+				listing{"content search " + tag, a.buildClipListQuery(false, nil, nil, sortField, dir, true, &clipSearchSpec{Query: "rep", InContent: true}, false)},
+				listing{"indexed search " + tag, a.buildClipListQuery(false, []int64{parent.ID}, []int64{hidden.ID}, sortField, dir, true, &clipSearchSpec{Query: "rep", InContent: true, Indexed: true}, false)},
 			)
 		}
 	}

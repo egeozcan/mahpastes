@@ -176,6 +176,10 @@ type App struct {
 	galleryLoadMu   sync.Mutex
 	galleryLoads    map[string]*galleryLoad // by page session; "" for unnumbered calls
 	galleryLoadTick uint64
+
+	// searchIndex speeds up content search and keeps itself up to date in the
+	// background (search_index.go). Nil until Bootstrap; search then scans.
+	searchIndex *searchIndex
 }
 
 // PluginsReady reports whether plugin loading has finished (successfully or
@@ -503,6 +507,9 @@ func (a *App) Bootstrap(ctx context.Context, opts BootstrapOptions) error {
 
 	StartCleanupJob(ctx, a.db, a.tempStore, a.thumbCache)
 
+	a.searchIndex = newSearchIndex(a.db)
+	a.searchIndex.start(ctx)
+
 	if opts.InitClipboard {
 		if err := clipboard.Init(); err != nil {
 			log.Printf("Warning: Failed to initialize clipboard: %v", err)
@@ -673,6 +680,8 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.shareManager != nil {
 		a.shareManager.Stop()
 	}
+
+	a.searchIndex.stop()
 
 	if a.db != nil {
 		a.db.Close()
@@ -1056,12 +1065,20 @@ func (a *App) GetClipsDirect(archived bool, tagIDs []int64, hiddenTagIDs []int64
 type clipSearchSpec struct {
 	Query     string
 	InContent bool
+	// Indexed narrows the content match to the clips the search index
+	// proposes. It never changes the result. Set it only where
+	// App.withSearchIndex says so.
+	Indexed bool
 }
 
-// textClipCondition is the SQL form of the "text-based clip" test used when
-// building previews: only these types are worth scanning for a content match,
-// and scanning image or archive bytes would produce nonsense hits.
-const textClipCondition = "(c.content_type LIKE 'text/%' OR c.content_type = 'application/json')"
+// textClipSQL is the SQL form of the "text-based clip" test used when building
+// previews, over the content_type column named by prefix: only these types are
+// worth scanning for a content match, and scanning image or archive bytes
+// would produce nonsense hits. The search index's triggers use it too, so a
+// clip that is searched is always a clip that is indexed.
+func textClipSQL(prefix string) string {
+	return "(" + prefix + "content_type LIKE 'text/%' OR " + prefix + "content_type = 'application/json')"
+}
 
 // buildClipSearchClause renders a search spec into a WHERE fragment plus its
 // arguments. Returns ("", nil) when there is nothing to search for.
@@ -1087,7 +1104,15 @@ func buildClipSearchClause(search *clipSearchSpec) (string, []interface{}) {
 	}
 	args := []interface{}{pattern, pattern}
 	if search.InContent {
-		terms = append(terms, `(`+textClipCondition+` AND CAST(c.data AS TEXT) LIKE ? ESCAPE '\')`)
+		candidates := ""
+		if match := searchIndexMatch(query); search.Indexed && match != "" {
+			// Pending clips are the ones the index does not describe yet; one
+			// statement reads both tables from one snapshot.
+			candidates = ` AND (c.id IN (SELECT rowid FROM ` + searchIndexTable + ` WHERE ` + searchIndexTable + ` MATCH ?)
+				OR c.id IN (SELECT clip_id FROM ` + searchPendingTable + `))`
+			args = append(args, match)
+		}
+		terms = append(terms, `(`+textClipSQL("c.")+candidates+` AND CAST(c.data AS TEXT) LIKE ? ESCAPE '\')`)
 		args = append(args, pattern)
 	}
 	return "\n\t\t  AND (" + strings.Join(terms, " OR ") + ")", args
@@ -1107,9 +1132,16 @@ func (a *App) SearchClips(archived bool, tagIDs []int64, hiddenTagIDs []int64, q
 }
 
 func (a *App) searchClips(ctx context.Context, archived bool, tagIDs []int64, hiddenTagIDs []int64, query string, searchContent bool, sortField string, sortDir string) ([]ClipPreview, error) {
-	q := a.buildClipListQuery(archived, tagIDs, hiddenTagIDs, sortField, sortDir, true,
-		&clipSearchSpec{Query: query, InContent: searchContent}, false)
-	return a.queryClipPreviews(ctx, q)
+	search := clipSearchSpec{Query: query, InContent: searchContent}
+	var clips []ClipPreview
+	err := a.withSearchIndex(ctx, search, func(indexed bool) error {
+		search.Indexed = indexed
+		q := a.buildClipListQuery(archived, tagIDs, hiddenTagIDs, sortField, sortDir, true, &search, false)
+		var err error
+		clips, err = a.queryClipPreviews(ctx, q)
+		return err
+	})
+	return clips, err
 }
 
 // beginGalleryLoad returns the context a desktop gallery listing runs under.
@@ -1300,6 +1332,17 @@ func (a *App) ListClipsPage(req ClipListRequest) (ClipPage, error) {
 // type (REST `content_type`). It is not a ClipListRequest field so the bound
 // type, and the frontend bindings generated from it, stay unchanged.
 func (a *App) listClipsPage(ctx context.Context, req ClipListRequest, contentType string) (ClipPage, error) {
+	var page ClipPage
+	err := a.withSearchIndex(ctx, clipSearchSpec{Query: req.Query, InContent: req.SearchContent}, func(indexed bool) error {
+		var err error
+		page, err = a.listClipsPageUsing(ctx, req, contentType, indexed)
+		return err
+	})
+	return page, err
+}
+
+// listClipsPageUsing is listClipsPage with or without the search index.
+func (a *App) listClipsPageUsing(ctx context.Context, req ClipListRequest, contentType string, indexed bool) (ClipPage, error) {
 	limit := req.Limit
 	if limit <= 0 {
 		limit = defaultClipLimit
@@ -1317,7 +1360,7 @@ func (a *App) listClipsPage(ctx context.Context, req ClipListRequest, contentTyp
 	// never sends one there, since folder mode disables deep search.
 	var narrow *clipSearchSpec
 	if strings.TrimSpace(req.Query) != "" {
-		narrow = &clipSearchSpec{Query: req.Query, InContent: req.SearchContent}
+		narrow = &clipSearchSpec{Query: req.Query, InContent: req.SearchContent, Indexed: indexed}
 	}
 
 	var q clipListQuery
@@ -1340,7 +1383,7 @@ func (a *App) listClipsPage(ctx context.Context, req ClipListRequest, contentTyp
 		q = a.buildClipListQuery(req.Archived, nil, req.HiddenTagIDs, req.SortField, req.SortDir, false, narrow, true)
 	case "search":
 		q = a.buildClipListQuery(req.Archived, req.TagIDs, req.HiddenTagIDs, req.SortField, req.SortDir, true,
-			&clipSearchSpec{Query: req.Query, InContent: req.SearchContent}, false)
+			&clipSearchSpec{Query: req.Query, InContent: req.SearchContent, Indexed: indexed}, false)
 	case "", "all":
 		q = a.buildClipListQuery(req.Archived, req.TagIDs, req.HiddenTagIDs, req.SortField, req.SortDir, true, nil, false)
 	default:
