@@ -71,6 +71,26 @@ test.describe('Comparison state', () => {
     expect(await app.getSelectedCount()).toBe(0);
   });
 
+  test('holding Enter on Compare or Close cannot immediately undo the action', async ({ app }) => {
+    const keys = app.page.keyboard;
+    const more = app.page.locator(selectors.bulk.moreButton);
+    const close = app.page.locator(comparison.closeButton);
+    await more.press('Enter');
+    await expect(app.page.getByRole('menuitem', { name: 'Compare', exact: true })).toBeFocused();
+    await keys.down('Enter');
+    await expect(close).toBeFocused();
+    await keys.press('Shift'); // A different key doesn't release Enter.
+    await keys.down('Enter');
+    await keys.up('Enter');
+    await expect(close).toBeFocused();
+    await keys.down('Enter');
+    await expect(more).toBeFocused();
+    await keys.down('Enter');
+    await keys.up('Enter');
+    await expect(more).toBeFocused();
+    expect(await app.getSelectedCount()).toBe(2);
+  });
+
   test('pasting into alignment fields never sends clipboard contents to the gallery', async ({ app }) => {
     const viewer = await app.openComparison();
     await viewer.getByRole('button', { name: 'Transform & Align' }).click();

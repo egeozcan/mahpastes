@@ -336,20 +336,8 @@ const ShortcutManager = (() => {
         return false;
     }
 
-    let comparisonCloseKey = null;
-
     function handleKeydown(e) {
         if (!initialized) return;
-
-        // After Compare restores focus, a held Close key would otherwise
-        // repeat into the gallery (by default, Escape clears the selection).
-        const key = e.code || e.key;
-        if (!e.repeat) comparisonCloseKey = null;
-        else if (key === comparisonCloseKey) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-            return;
-        }
 
         // Don't intercept keys when a context menu is open — it has its own keyboard handler
         if (typeof ContextMenu !== 'undefined' && ContextMenu.isOpen()) return;
@@ -445,7 +433,6 @@ const ShortcutManager = (() => {
             // did not ask for it never runs from a field.
             if (typingTarget && !action.firesInInputs) continue;
 
-            if (actionId === 'compare-close') comparisonCloseKey = key;
             e.preventDefault();
             e.stopPropagation();
             action.callback(e);
@@ -777,9 +764,25 @@ const ShortcutManager = (() => {
     // --- Init ---
 
     async function init() {
-        // The comparison viewer needs first refusal on its own keys, including
-        // pan arrows and Escape to leave the crosshair or cancel a drag.
+        const comparison = document.getElementById('comparison-modal');
+        const comparisonKeys = new Set();
+        document.addEventListener('keyup', e => comparisonKeys.delete(e.code || e.key), true);
         document.addEventListener('keydown', e => {
+            // Opening and closing Compare moves focus during keydown. Keep
+            // repeats on the same side of the dialog, including native Enter
+            // on Close and shortcuts rebound to a gallery key.
+            const key = e.code || e.key;
+            const inComparison = comparison?.contains(e.target) ?? false;
+            if (!e.repeat) {
+                if (inComparison) comparisonKeys.add(key);
+                else comparisonKeys.delete(key);
+            } else if (inComparison !== comparisonKeys.has(key)) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            // The component gets first refusal on pan arrows and Escape to
+            // leave the crosshair or cancel a drag.
             if (e.target.localName !== 'y11n-image-compare') handleKeydown(e);
         }, true);
         document.addEventListener('keydown', e => {
