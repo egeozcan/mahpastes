@@ -133,7 +133,7 @@ function updateEditorSaveState() {
 async function openEditor(clipId, options = {}) {
     editorSession++;
     const editorModal = document.getElementById('editor-modal');
-    if (!editorModal.classList.contains('active')) lastFocusedBeforeEditor = document.activeElement;
+    const opener = editorModal.classList.contains('active') ? null : focusedControl();
     try {
         // One atomic read for both branches: filename, content type, bytes, and
         // UTF-8 validity. Composing metadata and bytes from two requests would
@@ -269,6 +269,8 @@ async function openEditor(clipId, options = {}) {
             });
         }
 
+        // A failed or oversized capture must not keep its opener alive.
+        if (opener) lastFocusedBeforeEditor = opener;
         editorModal.removeAttribute('inert');
         editorModal.classList.add('active');
         resetToolState();
@@ -284,6 +286,7 @@ async function openEditor(clipId, options = {}) {
 
     } catch (error) {
         console.error('Error opening editor:', error);
+        lastFocusedBeforeEditor = null;
         if (editorFocusTrapCleanup) editorFocusTrapCleanup();
         editorFocusTrapCleanup = null;
         editorModal.classList.remove('active');

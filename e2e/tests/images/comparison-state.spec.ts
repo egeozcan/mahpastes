@@ -151,6 +151,23 @@ test.describe('Comparison state', () => {
     await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
   });
 
+  test('closing the editor after Save and Edit returns to the focused comparison control', async ({ app }) => {
+    const { page } = app;
+    const clip = await app.getClipByFilename('blue.png');
+    const id = Number(await clip.getAttribute('data-id'));
+    const viewer = await app.openComparison();
+    const swap = viewer.getByRole('button', { name: 'Swap Base and Compare' });
+    await swap.focus();
+    await page.evaluate(id => (window as any).openCapturedClipForEditing(id), id);
+    await expect(page.locator('.editor-tool-btn.active')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(swap).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(viewer.locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(page.locator(selectors.bulk.moreButton)).toBeFocused();
+  });
+
   test('Quick Paste returns focus to Compare and releases the viewer when it closes', async ({ app }) => {
     const { page } = app;
     const viewer = await app.openComparison();

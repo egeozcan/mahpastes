@@ -626,18 +626,38 @@ input[type="range"].lightbox-range::-moz-range-thumb {
 }
 
 #comparison-workspace {
+    position: relative;
     container-type: inline-size;
     overflow: auto;
     overscroll-behavior: contain;
 }
 
-#comparison-status:not(:empty) {
+#comparison-status {
+    display: none;
+    font-size: 0.875rem;
+}
+
+#comparison-status:not(:empty):only-child {
     display: grid;
     place-items: center;
     min-height: 100%;
     padding: 1rem;
-    font-size: 0.875rem;
     overflow-wrap: anywhere;
+}
+
+/* Server previews can still be in flight after the viewer has mounted. */
+#comparison-status:has(+ y11n-image-compare:state(loading)) {
+    display: block;
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    padding: 0.5rem 0.875rem;
+    border: 1px solid #57534e;
+    border-radius: 0.5rem;
+    background: #1c1917;
+    pointer-events: none;
 }
 
 #comparison-workspace y11n-image-compare {

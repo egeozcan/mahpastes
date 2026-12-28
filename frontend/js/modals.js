@@ -560,7 +560,6 @@ async function openComparisonModal(opener) {
         session.viewer = viewer;
         if (session.pendingMode) viewer.mode = session.pendingMode;
         populateComparison(viewer, clips, urls);
-        comparisonStatus.textContent = '';
         comparisonWorkspace.append(viewer);
     } catch (error) {
         if (session !== comparisonSession) return;

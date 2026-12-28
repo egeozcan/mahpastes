@@ -49,19 +49,31 @@ test('the embedded viewer uses protected full images and measures locally, even 
     const viewer = page.locator(comparison.viewer);
     let release!: () => void;
     const loading = new Promise<void>(resolve => { release = resolve; });
+    let releasePreview!: () => void;
+    const preview = new Promise<void>(resolve => { releasePreview = resolve; });
+    await page.route(`**/clips/${ids[1]}/data?preview=1`, async route => {
+      await preview;
+      await route.continue();
+    });
     await page.route('**/dist/image-compare.bundle.js', async route => {
       await loading;
       await route.continue();
     });
     try {
       await compare(page);
+      await expect(page.locator(comparison.status)).toBeVisible();
       await expect(page.locator(comparison.status)).toContainText('Loading');
       await expect(viewer).toHaveCount(0);
       await page.keyboard.press('3');
+      release();
+      await expect(viewer).toBeVisible();
+      await expect(page.locator(comparison.status)).toBeInViewport();
     } finally {
       release();
+      releasePreview();
     }
     await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
+    await expect(page.locator(comparison.status)).toBeHidden();
     expect(requests).toContain(server.url + '/dist/image-compare.bundle.js');
     for (const id of ids) {
       expect(requests).toContain(`${server.url}/api/v1/clips/${id}/data?preview=1`);
@@ -100,6 +112,7 @@ test('a failed viewer download or image request is recoverable on the same page'
     const viewer = page.locator(comparison.viewer);
     const retry = viewer.getByRole('button', { name: /retry/i });
     await expect(retry).toBeVisible();
+    await expect(page.locator(comparison.status)).toBeHidden();
     await page.unroute(url);
     // Let revalidation succeed while the first image load still fails.
     // Metadata must come from the same load that eventually renders.
@@ -224,6 +237,7 @@ test('focus stays in Compare while an SVG retry is waiting for the server', asyn
     try {
       await retry.press('Enter');
       await expect(page.locator(comparison.closeButton)).toBeFocused();
+      await expect(page.locator(comparison.status)).toBeInViewport();
       await page.keyboard.press('Tab');
       await expect(viewer.getByRole('button', { name: 'Side-by-Side' })).toBeFocused();
     } finally {
