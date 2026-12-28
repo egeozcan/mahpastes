@@ -393,6 +393,7 @@ const comparisonFocus = createModalFocus(comparisonModal);
 const comparisonClose = document.getElementById('comparison-close');
 const comparisonWorkspace = document.getElementById('comparison-workspace');
 const comparisonStatus = document.getElementById('comparison-status');
+const comparisonNotice = document.getElementById('comparison-notice');
 const comparisonInfo = document.getElementById('comparison-image-info');
 let comparisonSession = null;
 let comparisonBundle = null;
@@ -427,7 +428,23 @@ async function comparisonImageSource(id) {
     return (await fetch(url)).blob();
 }
 
+function updateComparisonNotice() {
+    // Frozen frames have a separate 2048 px edge limit in y11n 0.4.1.
+    // A wide, short still can be reduced even below the sampling budget.
+    const viewer = comparisonSession?.viewer;
+    const result = viewer?.diffSummary;
+    const warn = comparisonSession?.largeFrame && viewer.mode === 'difference' && result?.status === 'ready'
+        && result.percentChanged === 0 && !result.sampled;
+    comparisonNotice.textContent = warn
+        ? 'When “Animation Frozen” appears, the viewer may scale down large frames. A zero result can miss fine detail.'
+        : '';
+}
+
 function populateComparison(viewer, clips, urls) {
+    viewer.addEventListener('y11n-diff-change', updateComparisonNotice);
+    viewer.addEventListener('y11n-mode-change', updateComparisonNotice);
+    viewer.toggleAttribute('data-has-svg', clips.some(clip => clip.content_type.toLowerCase().startsWith('image/svg+xml')));
+
     const names = clips.map((clip, i) => clip.filename || `Image ${i + 1}`);
     const labels = names.map(name => {
         const chars = Array.from(name);
@@ -452,6 +469,10 @@ function populateComparison(viewer, clips, urls) {
         info.textContent = `${type} · ${size}`;
         img.onload = ({ target }) => {
             info.textContent = `${target.naturalWidth}×${target.naturalHeight} · ${type} · ${size}`;
+            if (viewer === comparisonSession?.viewer && Math.max(target.naturalWidth, target.naturalHeight) > 2048) {
+                comparisonSession.largeFrame = true;
+                updateComparisonNotice();
+            }
         };
         entry.append(filename, info);
         img.src = urls[index];
@@ -477,17 +498,17 @@ function populateComparison(viewer, clips, urls) {
     });
 }
 
-async function openComparisonModal() {
+async function openComparisonModal(opener) {
     if (!canCompareBulkSelection() || comparisonSession) return;
     const clips = Array.from(selectedIds, id => renderedClipsById.get(id));
     // Closing while the script or images are in flight must never let their
     // completion replace a subsequent pair.
-    const session = { viewer: null, pendingMode: null, objectURLs: [] };
+    const session = { viewer: null, pendingMode: null, objectURLs: [], largeFrame: false };
     comparisonSession = session;
     comparisonStatus.textContent = 'Loading images…';
     comparisonModal.removeAttribute('inert');
     comparisonModal.classList.add('active');
-    comparisonFocus.open(comparisonClose);
+    comparisonFocus.open(comparisonClose, opener);
     try {
         const [, sources] = await Promise.all([
             loadComparisonBundle(),
@@ -524,14 +545,20 @@ function closeComparisonModal() {
     for (const url of comparisonSession?.objectURLs || []) URL.revokeObjectURL(url);
     comparisonSession = null;
     comparisonStatus.textContent = '';
+    comparisonNotice.textContent = '';
     comparisonInfo.replaceChildren();
     comparisonFocus.close();
 }
 
 function setComparisonMode(mode) {
     if (!comparisonSession) return;
-    if (comparisonSession.viewer) comparisonSession.viewer.mode = mode;
-    else comparisonSession.pendingMode = mode;
+    if (comparisonSession.viewer) {
+        // y11n-mode-change only fires for the viewer's own controls.
+        comparisonSession.viewer.mode = mode;
+        updateComparisonNotice();
+    } else {
+        comparisonSession.pendingMode = mode;
+    }
 }
 
 function adjustComparisonRange(direction) {

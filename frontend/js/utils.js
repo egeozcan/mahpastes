@@ -455,8 +455,8 @@ function createModalFocus(modal) {
     }
 
     return {
-        open(initial) {
-            if (!releaseTrap) opener = focusedControl();
+        open(initial, trigger = focusedControl()) {
+            if (!releaseTrap) opener = trigger;
             else releaseTrap();
             releaseTrap = trapFocus(modal);
             if (isCoveredByHigherLayer(modal)) return;

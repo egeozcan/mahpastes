@@ -23,9 +23,11 @@ The first image you select is **Base** and the second is **Compare**. The viewer
 
 The viewer measures the share of the aligned image area where the rendered colors differ. Changing alignment or stretching an image can change the result. Panning leaves it alone. Zooming preserves the measurement for raster images such as PNGs and JPEGs. If either image is an SVG, the viewer can measure it again at the new display resolution.
 
-Both images are drawn against black. Transparent or uncovered areas can match solid black, so even **0% changed** can appear for files with different dimensions or transparency. Check the dimensions in the header and the size warning below the images. Animated images stay still in Diff.
+Both images are drawn against black. Transparent or uncovered areas can match solid black, so even **0% changed** can appear for files with different dimensions or transparency. Check the dimensions in the header and the size warning below the images.
 
 Large comparisons use a smaller grid and are marked **sampled**. A sample can miss small changes. When the sample finds no change, the viewer marks the result **inconclusive**.
+
+Diff freezes animations and images it can't verify as still. When **Animation Frozen** appears, the viewer can reduce those frames to 2,048 pixels on the longest side, even when the comparison grid fits. Check the originals for fine detail.
 
 ## Choose a view
 

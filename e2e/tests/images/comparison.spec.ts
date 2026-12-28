@@ -51,7 +51,7 @@ test.describe('Image comparison', () => {
   test('right-click Compare offers Wipe by pointer and keyboard', async ({ app }) => {
     await selectImages(app);
     const original = await app.getClipByFilename('original.png');
-    await original.focus();
+    await app.page.locator(selectors.header.searchInput).focus();
     await app.clickBulkContextMenuItem('original.png', 'bulk-compare');
     const viewer = app.page.locator(comparison.viewer);
     await viewer.getByRole('button', { name: 'Wipe', exact: true }).click();
@@ -223,6 +223,9 @@ test.describe('Image comparison', () => {
       for (const [index, name] of names.entries()) {
         await expect(info.getByTitle(name)).toHaveText(`${index + 1} · ${name}`);
       }
+      const metadata = info.locator('span + span');
+      await expect(metadata).toHaveCount(2);
+      expect(await metadata.evaluateAll(spans => spans.every(span => span.scrollWidth <= span.clientWidth))).toBe(true);
       const roles = viewer.locator('[part~="flip-readout"]');
       await expect(roles).toContainText(/Base: 1 · .*Compare: 2 · /);
       await viewer.getByRole('button', { name: 'Transform & Align' }).click();

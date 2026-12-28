@@ -5,14 +5,15 @@ import { generateTestImage } from '../../helpers/test-data';
 
 const { comparison } = selectors;
 
-async function selectPair(page: Page, server: ServerHandle, images: Buffer[]) {
+async function selectPair(page: Page, server: ServerHandle, images: Buffer[], format: 'png' | 'svg' = 'png') {
   const ctx = await authedRequestContext(request, server);
   const ids: number[] = [];
   try {
     for (const [i, buffer] of images.entries()) {
-      const name = `version-${i}.png`;
+      const name = `version-${i}.${format}`;
+      const mimeType = format === 'svg' ? 'image/svg+xml' : 'image/png';
       const result = await ctx.post('/api/v1/clips?filename=' + name, {
-        multipart: { file: { name, mimeType: 'image/png', buffer } },
+        multipart: { file: { name, mimeType, buffer } },
       });
       expect(result.status()).toBe(201);
       ids.push((await result.json()).id);
@@ -109,23 +110,78 @@ test('a failed viewer download or image request is recoverable on the same page'
   }
 });
 
+test('SVGs use their own dimensions even when WebKit lays out a loading pair', async ({ page }) => {
+  const server = await spawnServer();
+  try {
+    const images = [75, 75.5].map(radius => Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320">
+        <rect width="100%" height="100%" fill="white"/>
+        <circle cx="300" cy="170" r="${radius}" fill="navy"/>
+      </svg>`,
+    ));
+    await selectPair(page, server, images, 'svg');
+    await compare(page);
+    const viewer = page.locator(comparison.viewer);
+    await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
+    // Both have the same size. Only a narrow ring should differ.
+    await expect(viewer.locator('[part~="status-bar"]')).toContainText('2 images · 600×320');
+    await expect(viewer.locator(comparison.metrics)).toHaveText(/^0\.\d+% changed$/);
+  } finally {
+    await server.stop();
+  }
+});
+
+// Different alpha, identical on the black matte. Avoid large JS pixel arrays.
+async function blackPair(page: Page, width: number, height: number) {
+  const sources = await page.evaluate(({ width, height }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const transparent = canvas.toDataURL();
+    canvas.getContext('2d')!.fillRect(0, 0, width, height);
+    return [transparent, canvas.toDataURL()];
+  }, { width, height });
+  return sources.map(url => Buffer.from(url.split(',')[1], 'base64'));
+}
+
 test('a sampled black-on-black result stays explicitly inconclusive', async ({ page }) => {
   const server = await spawnServer();
   try {
-    // Different alpha, identical on the black matte. Avoid allocating large
-    // JavaScript pixel arrays for a pair beyond the exact 2048² pixel budget.
-    const sources = await page.evaluate(() => {
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 2100;
-      const transparent = canvas.toDataURL();
-      canvas.getContext('2d')!.fillRect(0, 0, canvas.width, canvas.height);
-      return [transparent, canvas.toDataURL()];
-    });
-    await selectPair(page, server, sources.map(url => Buffer.from(url.split(',')[1], 'base64')));
+    await selectPair(page, server, await blackPair(page, 2100, 2100));
     await compare(page);
     const viewer = page.locator(comparison.viewer);
     await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
     await expect(viewer.locator(comparison.metrics)).toHaveText(/sampled.*inconclusive/i);
+    await expect(page.locator(comparison.notice)).toBeEmpty();
+  } finally {
+    await server.stop();
+  }
+});
+
+test('a wide frozen preview qualifies a zero result even below the sampling budget', async ({ page }) => {
+  const server = await spawnServer();
+  try {
+    await selectPair(page, server, await blackPair(page, 4096, 128));
+    // The images load but their animation check cannot verify a static frame.
+    await page.route('**/clips/*/data?preview=1', route =>
+      route.request().resourceType() === 'fetch' ? route.abort() : route.continue());
+    await compare(page);
+    const viewer = page.locator(comparison.viewer);
+    await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
+    await expect(viewer.getByRole('button', { name: 'Animation Frozen' })).toBeVisible();
+    await expect(viewer.locator(comparison.metrics)).toHaveText('0% changed');
+    const notice = page.locator(comparison.notice);
+    await expect(notice).toContainText('can miss fine detail');
+    await expect(notice).toBeInViewport();
+    await page.keyboard.press('1');
+    await expect(viewer).toHaveJSProperty('mode', 'fade');
+    await expect(notice).toBeEmpty();
+    await page.keyboard.press('3');
+    await expect(notice).toBeVisible();
+    await viewer.getByRole('button', { name: 'Wipe', exact: true }).click();
+    await expect(notice).toBeEmpty();
+    await page.keyboard.press('Escape');
+    await expect(notice).toBeEmpty();
   } finally {
     await server.stop();
   }

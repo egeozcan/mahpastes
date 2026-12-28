@@ -543,7 +543,7 @@ input[type="range"].lightbox-range::-moz-range-thumb {
     color: #e7e5e4;
     z-index: 100;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-columns: minmax(0, 1fr);
     opacity: 0;
     pointer-events: none;
@@ -598,7 +598,7 @@ input[type="range"].lightbox-range::-moz-range-thumb {
     gap: 0.625rem;
 }
 
-#comparison-image-info span {
+#comparison-image-info span:first-child {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -608,6 +608,14 @@ input[type="range"].lightbox-range::-moz-range-thumb {
     color: #a8a29e;
     font-size: 0.6875rem;
     flex-shrink: 0;
+    text-wrap: balance;
+}
+
+#comparison-notice:not(:empty) {
+    font-size: 0.75rem;
+    text-align: center;
+    padding: 0.375rem 0.75rem;
+    background: #292524;
 }
 
 #comparison-workspace {
@@ -649,6 +657,12 @@ input[type="range"].lightbox-range::-moz-range-thumb {
 #comparison-workspace y11n-image-compare::part(base) {
     min-height: 100%;
     border: 0;
+}
+
+/* During SVG load WebKit can report the placeholder's 800×600 layout
+   as the intrinsic image size. Let both images load before sizing the stage. */
+#comparison-workspace y11n-image-compare[data-has-svg]:state(loading)::part(workspace) {
+    display: none;
 }
 
 #comparison-workspace y11n-image-compare::part(workspace) {

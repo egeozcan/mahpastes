@@ -250,6 +250,7 @@ export const selectors = {
     closeButton: '#comparison-close',
     imageInfo: '#comparison-image-info',
     status: '#comparison-status',
+    notice: '#comparison-notice',
     metrics: '[part~="diff-metrics"]',
     viewport: '[part~="viewport"]',
   },
