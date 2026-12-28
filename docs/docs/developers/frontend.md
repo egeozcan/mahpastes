@@ -4,7 +4,7 @@ sidebar_position: 2
 
 # Frontend Architecture
 
-The frontend is a single-page Wails webview app built with vanilla JavaScript, Tailwind CSS, and HTML. JavaScript is loaded as classic browser scripts in a fixed order from `index.html`; the only build step is Tailwind CSS compilation.
+The desktop webview and server share a single-page app built with vanilla JavaScript, Tailwind CSS and HTML. `index.html` loads classic scripts in a fixed order. The build compiles Tailwind CSS and bundles the text editor, validation worker and image comparison viewer.
 
 ## File Structure
 
@@ -176,7 +176,7 @@ Backdrop clicks close the viewer when the `shouldCloseOnBackdrop` dependency all
 
 ### modals.js — Image Comparison
 
-`openComparisonModal()` snapshots the two selected clips and loads the embedded `y11n-image-compare` bundle on first use. The slotted images use `getImageDataUrl()` for both desktop data URLs and authenticated server previews. A new component owns each comparison. Closing it detaches the viewer and invalidates pending loads.
+`openComparisonModal()` snapshots the two selected clips and loads the embedded `y11n-image-compare` bundle on first use. Each comparison gets a fresh component and two images from `getImageDataUrl()`. Desktop data URLs become short-lived Blob URLs so the viewer can update without repeatedly copying the image data. Server previews keep their authenticated URLs. Closing the dialog detaches the viewer, revokes its Blob URLs and invalidates pending loads.
 
 The component renders and measures differences locally. The Go and REST diff APIs still support programmatic threshold-based comparisons. The app keeps the existing `compare-*` shortcut IDs, including `compare-mode-slider` for Wipe, so saved bindings continue to work.
 

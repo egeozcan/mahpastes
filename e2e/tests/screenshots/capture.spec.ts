@@ -1,6 +1,7 @@
 import { test, expect } from '../../fixtures/test-fixtures.js';
 import { selectors } from '../../helpers/selectors.js';
 import { generateTestImage } from '../../helpers/test-data.js';
+import { comparisonMap } from './comparison-map.js';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { fileURLToPath } from 'url';
@@ -17,19 +18,19 @@ test('capture documentation screenshots', async ({ app, tempDir }) => {
 
   // === Setup: populate gallery with clips and tags ===
 
-  const imageFixtures: Array<{ filename: string; color: [number, number, number] }> = [
-    { filename: 'homepage-before.png', color: [41, 128, 185] },
-    { filename: 'workflow-warning.png', color: [231, 76, 60] },
-    { filename: 'plugin-permissions.png', color: [46, 204, 113] },
-    { filename: 'comparison-baseline.png', color: [155, 89, 182] },
-    { filename: 'comparison-updated.png', color: [241, 196, 15] },
-    { filename: 'archive-reference.png', color: [52, 73, 94] },
+  const imageFixtures = [
+    { filename: 'homepage-before.png', data: generateTestImage(640, 480, [41, 128, 185]) },
+    { filename: 'workflow-warning.png', data: generateTestImage(640, 480, [231, 76, 60]) },
+    { filename: 'plugin-permissions.png', data: generateTestImage(640, 480, [46, 204, 113]) },
+    { filename: 'metro-original.png', data: Buffer.from(await app.page.evaluate(comparisonMap, false), 'base64') },
+    { filename: 'metro-revised.png', data: Buffer.from(await app.page.evaluate(comparisonMap, true), 'base64') },
+    { filename: 'archive-reference.png', data: generateTestImage(640, 480, [52, 73, 94]) },
   ];
 
   const imageFiles: string[] = [];
   for (const fixture of imageFixtures) {
     const imgPath = path.join(tempDir, fixture.filename);
-    await fs.writeFile(imgPath, generateTestImage(640, 480, fixture.color));
+    await fs.writeFile(imgPath, fixture.data);
     await app.uploadFile(imgPath);
     imageFiles.push(fixture.filename);
   }
@@ -170,10 +171,13 @@ test('capture documentation screenshots', async ({ app, tempDir }) => {
   const comparison = await app.openComparison();
   await comparison.getByRole('button', { name: 'Wipe', exact: true }).click();
   await expect(comparison.getByRole('slider', { name: 'Wipe divider' })).toHaveValue('50');
-  await app.page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'image-comparison.png') });
+  await app.page.mouse.move(1, 1);
+  await app.page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'image-comparison.png'), animations: 'disabled' });
   await comparison.getByRole('button', { name: 'Diff', exact: true }).click();
+  await expect(comparison.locator(selectors.comparison.metrics)).toBeVisible();
   await expect(comparison.locator(selectors.comparison.metrics)).toContainText('changed');
-  await app.page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'image-comparison-diff.png') });
+  await app.page.mouse.move(1, 1);
+  await app.page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'image-comparison-diff.png'), animations: 'disabled' });
   await app.closeComparison();
   // Clear selection
   await app.page.evaluate(() => {

@@ -419,6 +419,14 @@ function loadComparisonBundle() {
     return comparisonBundle;
 }
 
+async function comparisonImageSource(id) {
+    const url = await getImageDataUrl(id);
+    if (!url.startsWith('data:')) return url; // Keep authenticated preview URLs intact.
+    // The viewer includes each src in its render keys. Decode desktop data
+    // URLs locally once so pan and Gain don't serialize megabytes per frame.
+    return (await fetch(url)).blob();
+}
+
 function populateComparison(viewer, clips, urls) {
     const names = clips.map((clip, i) => clip.filename || `Image ${i + 1}`);
     const labels = names.map(name => {
@@ -474,18 +482,26 @@ async function openComparisonModal() {
     const clips = Array.from(selectedIds, id => renderedClipsById.get(id));
     // Closing while the script or images are in flight must never let their
     // completion replace a subsequent pair.
-    const session = { viewer: null, pendingMode: null };
+    const session = { viewer: null, pendingMode: null, objectURLs: [] };
     comparisonSession = session;
     comparisonStatus.textContent = 'Loading images…';
     comparisonModal.removeAttribute('inert');
     comparisonModal.classList.add('active');
     comparisonFocus.open(comparisonClose);
     try {
-        const [, urls] = await Promise.all([
+        const [, sources] = await Promise.all([
             loadComparisonBundle(),
-            Promise.all(clips.map(clip => getImageDataUrl(clip.id))),
+            Promise.all(clips.map(clip => comparisonImageSource(clip.id))),
         ]);
         if (session !== comparisonSession) return;
+        // Only a live session can allocate object URLs. Closing while either
+        // image is loading leaves nothing to revoke later.
+        const urls = sources.map(source => {
+            if (typeof source === 'string') return source;
+            const url = URL.createObjectURL(source);
+            session.objectURLs.push(url);
+            return url;
+        });
         // WebKit can leave a detached template instance unupgraded if it was
         // imported before the custom element was registered.
         const template = document.getElementById('comparison-template');
@@ -505,6 +521,7 @@ function closeComparisonModal() {
     comparisonModal.classList.remove('active');
     comparisonModal.setAttribute('inert', '');
     comparisonSession?.viewer?.remove();
+    for (const url of comparisonSession?.objectURLs || []) URL.revokeObjectURL(url);
     comparisonSession = null;
     comparisonStatus.textContent = '';
     comparisonInfo.replaceChildren();

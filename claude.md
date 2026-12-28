@@ -899,7 +899,7 @@ persistence), `frontend/js/ui.js` (`applySearchFilter`, debounce),
 - **Gallery status** (`showGalleryStatus(message, kind, actions)`): the element is shared by the empty state, the error state and the plain-search miss (`data-search-miss`, which only ever replaces or clears its own message); actions (`add`, `import`, `new-folder`, `retry`) live in `#gallery-status-actions`.
 - **Uploads**: `upload(files, {unreadable})` is the one place the summary toast is built. `App.UploadFiles` returns an `*UploadFilesError` ("N of M files could not be stored: …") while still storing the rest; `partialStoreFailure(error)` recognises it. An upload from the archive view switches to the active view only when the gallery is what is on screen (`leaveArchiveForUpload`).
 - **Serve list** is remembered in the machine-local `serve_entries` setting (never in a backup, kept across a restore, refused over REST). Entries are tied to the tag's name as well as its id, since a restore can give an id to another tag; nothing is ever started from it.
-- **`.server-only`** is the mirror of `.desktop-only`. Wheel in the image editor and the comparison view pans (Ctrl/Cmd+wheel zooms), clamped so the image cannot leave its frame.
+- **`.server-only`** is the mirror of `.desktop-only`. The image editor pans with the wheel. The comparison viewer uses drag, arrow keys or its Pan Pad to pan. Ctrl/Cmd+wheel zooms in both.
 
 ## Gallery Reload Triggers
 

@@ -17,7 +17,7 @@ test.describe('Comparison state', () => {
 
   test('comparison keys control the viewer once, but native inputs keep their own keys', async ({ app }) => {
     const keys = app.page.keyboard;
-    await app.tabTo('#bulk-toolbar button', { maxTabs: 50 });
+    await app.tabTo(`${selectors.bulk.toolbar} button`, { maxTabs: 50 });
     await keys.press('Home');
     await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
     await keys.press('Enter');
@@ -63,6 +63,47 @@ test.describe('Comparison state', () => {
     await keys.press('Escape');
     await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
     expect(await app.getSelectedCount()).toBe(2);
+  });
+
+  test('pasting into alignment fields never sends clipboard contents to the gallery', async ({ app }) => {
+    const viewer = await app.openComparison();
+    await viewer.getByRole('button', { name: 'Transform & Align' }).click();
+    const offset = viewer.getByRole('spinbutton').first();
+    await offset.focus();
+    const result = await offset.evaluate(field => {
+      const w = window as any;
+      const { handlePastedText, handlePastedFiles } = w;
+      let captures = 0;
+      w.handlePastedText = w.handlePastedFiles = () => { captures++; };
+      try {
+        const text = new DataTransfer();
+        text.setData('text/plain', '37');
+        const files = new DataTransfer();
+        files.items.add(new File(['sample'], 'sample.txt'));
+        const allowed = [text, files].map(clipboardData => field.dispatchEvent(new ClipboardEvent('paste', {
+          clipboardData, bubbles: true, composed: true, cancelable: true,
+        })));
+        return { captures, allowed };
+      } finally {
+        Object.assign(w, { handlePastedText, handlePastedFiles });
+      }
+    });
+    expect(result).toEqual({ captures: 0, allowed: [true, true] });
+  });
+
+  test('dismissing a stacked dialog restores the focused control inside the viewer', async ({ app }) => {
+    const viewer = await app.openComparison();
+    await viewer.getByRole('button', { name: 'Transform & Align' }).click();
+    const offset = viewer.getByRole('spinbutton').first();
+    await offset.focus();
+    await app.page.evaluate(() => (window as any).showConfirmDialog('Continue?', 'Check alignment.', () => {}));
+    await expect(app.page.locator(selectors.confirm.cancelButton)).toBeFocused();
+    await app.page.keyboard.press('Escape');
+    await expect(offset).toBeFocused();
+    await app.page.keyboard.press('Tab');
+    await expect(viewer.locator(':focus')).toHaveCount(1);
+    await app.page.keyboard.press('Escape');
+    await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
   });
 
   test('Tab wraps through the shadow controls, including the expanded inspector', async ({ app }) => {

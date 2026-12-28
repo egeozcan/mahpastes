@@ -627,6 +627,7 @@ input[type="range"].lightbox-range::-moz-range-thumb {
 
 #comparison-workspace y11n-image-compare {
     height: 100%;
+    font-family: inherit;
     --y11n-bg: #0c0a09;
     --y11n-surface: #1c1917;
     --y11n-surface-elevated: #292524;
@@ -694,6 +695,8 @@ input[type="range"].lightbox-range::-moz-range-thumb {
     }
 
     #comparison-workspace y11n-image-compare::part(mode-group) {
+        display: grid;
+        width: 100%;
         grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 

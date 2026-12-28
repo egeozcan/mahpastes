@@ -563,7 +563,7 @@ const ShortcutManager = (() => {
     function openCheatSheet() {
         const overlay = document.getElementById('shortcuts-cheatsheet');
         if (!overlay) return;
-        lastFocusedBeforeCheatSheet = document.activeElement;
+        lastFocusedBeforeCheatSheet = focusedControl();
         overlay.removeAttribute('inert');
         overlay.classList.remove('opacity-0', 'pointer-events-none');
         overlay.classList.add('opacity-100');
@@ -585,7 +585,7 @@ const ShortcutManager = (() => {
         overlay.classList.remove('opacity-100');
         overlay.setAttribute('inert', '');
         if (lastFocusedBeforeCheatSheet) {
-            lastFocusedBeforeCheatSheet.focus();
+            restoreFocus(lastFocusedBeforeCheatSheet);
             lastFocusedBeforeCheatSheet = null;
         }
     }

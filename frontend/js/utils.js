@@ -181,7 +181,7 @@ function showConfirmDialog(title, message, callback, cancelCallback, options) {
     dialogContent.classList.remove('scale-95');
     dialogContent.classList.add('scale-100');
 
-    confirmOpener = document.activeElement;
+    confirmOpener = focusedControl();
     if (confirmFocusTrapCleanup) confirmFocusTrapCleanup();
     confirmFocusTrapCleanup = trapFocus(dialog);
     setTimeout(() => {
@@ -230,7 +230,7 @@ function showPromptDialog(title, defaultValue, callback) {
     dialogContent.classList.remove('scale-95');
     dialogContent.classList.add('scale-100');
 
-    promptOpener = document.activeElement;
+    promptOpener = focusedControl();
     if (promptFocusTrapCleanup) promptFocusTrapCleanup();
     promptFocusTrapCleanup = trapFocus(dialog);
     setTimeout(() => {
@@ -289,7 +289,7 @@ function showConflictDialog(filenames, onResolve) {
     dialogContent.classList.remove('scale-95');
     dialogContent.classList.add('scale-100');
 
-    if (!dialog.contains(document.activeElement)) conflictOpener = document.activeElement;
+    if (!dialog.contains(document.activeElement)) conflictOpener = focusedControl();
     if (conflictFocusTrapCleanup) conflictFocusTrapCleanup();
     conflictFocusTrapCleanup = trapFocus(dialog);
     setTimeout(() => {
@@ -317,6 +317,13 @@ function closeConflictDialog(resolution) {
     const cb = conflictResolveCallback;
     conflictResolveCallback = null;
     if (cb) cb(resolution);
+}
+
+// A dialog over Compare needs the actual control to restore focus. The
+// component host reported by document.activeElement cannot itself take focus.
+function focusedControl() {
+    const active = document.activeElement;
+    return active?.shadowRoot?.activeElement || active;
 }
 
 /**
@@ -399,11 +406,12 @@ function restoreFocus(opener) {
     // An opener on the page itself (header, gallery, bottom bar) sits beneath
     // every layer: when one is still open — a plugin result that arrived while
     // a prompt was up — focus goes into that layer, not behind it.
-    const behindLayer = layer && opener && !opener.closest?.('[aria-modal="true"]')
-        && !!opener.closest?.('header, main, footer');
-    if (opener && opener !== document.body && opener.isConnected && !opener.closest('[inert]') && !behindLayer) {
+    const host = opener?.getRootNode().host || opener;
+    const behindLayer = layer && host && !host.closest?.('[aria-modal="true"]')
+        && !!host.closest?.('header, main, footer');
+    if (opener && opener !== document.body && opener.isConnected && !host.closest('[inert]') && !behindLayer) {
         opener.focus();
-        return;
+        if (document.activeElement === host) return;
     }
     // A gallery reload while the layer was open replaced the opener's card:
     // land on the same clip's new card rather than out in the header.
@@ -448,7 +456,7 @@ function createModalFocus(modal) {
 
     return {
         open(initial) {
-            if (!releaseTrap) opener = document.activeElement;
+            if (!releaseTrap) opener = focusedControl();
             else releaseTrap();
             releaseTrap = trapFocus(modal);
             if (isCoveredByHigherLayer(modal)) return;

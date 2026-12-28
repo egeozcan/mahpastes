@@ -585,8 +585,9 @@ fileInput.addEventListener('change', e => {
 
 // Paste
 document.addEventListener('paste', e => {
-    // Don't capture paste events when user is typing in an input field
-    const target = e.target;
+    // At document level, a comparison input's event targets the viewer host.
+    // Use the original field so pasting a coordinate never imports a clip.
+    const target = e.composedPath()[0];
     if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable) {
         return; // Let native paste work in form fields
     }

@@ -21,7 +21,7 @@ The first image you select is **Base** and the second is **Compare**. The viewer
 
 ### What the percentage means
 
-The viewer measures the share of the aligned image area where the rendered colors differ. Zooming and panning leave the measurement alone. Changing alignment or stretching an image can change it.
+The viewer measures the share of the aligned image area where the rendered colors differ. Changing alignment or stretching an image can change the result. Panning leaves it alone. Zooming preserves the measurement for raster images such as PNGs and JPEGs. If either image is an SVG, the viewer can measure it again at the new display resolution.
 
 Both images are drawn against black. Transparent or uncovered areas can match solid black, so even **0% changed** can appear for files with different dimensions or transparency. Check the dimensions in the header and the size warning below the images. Animated images stay still in Diff.
 

@@ -26,7 +26,12 @@ test.describe('Image comparison', () => {
     await expect(app.page.locator(comparison.closeButton)).toBeFocused();
     await expect(viewer).toHaveJSProperty('mode', 'fade');
     await expect(viewer).toHaveJSProperty('zoom', 0);
-    await expect(viewer.getByRole('img', { name: 'original.png' })).toHaveAttribute('src', /^data:image\/png/);
+    await expect(viewer.getByRole('img', { name: 'original.png' })).toHaveAttribute('src', /^blob:/);
+    const urls = await viewer.evaluate(el => Array.from(el.querySelectorAll('img'), img => img.src));
+    expect(urls).toHaveLength(2);
+    for (const url of urls) {
+      expect(await app.page.evaluate(async src => (await fetch(src)).headers.get('Content-Type'), url)).toBe('image/png');
+    }
     const slider = viewer.getByRole('slider', { name: 'Fade' });
     await expect(slider).toHaveValue('50');
     for (const value of [0, 75, 100]) {
@@ -35,6 +40,9 @@ test.describe('Image comparison', () => {
     }
     await app.closeComparison();
     await expect(viewer).toHaveCount(0);
+    for (const url of urls) {
+      expect(await app.page.evaluate(src => fetch(src).then(() => true, () => false), url)).toBe(false);
+    }
     await expect(app.page.locator(comparison.modal)).toHaveAttribute('inert', '');
     await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
     expect(await app.getSelectedCount()).toBe(2);
@@ -209,6 +217,7 @@ test.describe('Image comparison', () => {
     try {
       await app.page.setViewportSize({ width: 360, height: 640 });
       await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
+      await expect(viewer.locator(comparison.metrics)).toBeVisible();
       await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
       const info = app.page.locator(comparison.imageInfo);
       for (const [index, name] of names.entries()) {
