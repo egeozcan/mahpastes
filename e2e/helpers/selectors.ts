@@ -253,6 +253,11 @@ export const selectors = {
     notice: '#comparison-notice',
     metrics: '[part~="diff-metrics"]',
     viewport: '[part~="viewport"]',
+    statusBar: '[part~="status-bar"]',
+    inspector: '[part~="inspector"]',
+    pane: '[part~="pane"]',
+    wipeHandle: '[part~="wipe-handle"]',
+    roles: '[part~="flip-readout"]',
   },
 
   // Watch folders view

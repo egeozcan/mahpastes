@@ -646,7 +646,7 @@ input[type="range"].lightbox-range::-moz-range-thumb {
     --y11n-accent: #e7e5e4;
     --y11n-accent-hover: #fafaf9;
     --y11n-accent-text: #1c1917;
-    --y11n-focus-ring: #fcd34d;
+    --y11n-focus-ring: #fafaf9;
     --y11n-checker-a: #211e1c;
     --y11n-checker-b: #1c1917;
     --y11n-stage-min-height: clamp(16rem, 42vh, 26rem);

@@ -61,7 +61,7 @@ test.describe('Image comparison', () => {
     const box = (await viewport.boundingBox())!;
     await viewport.click({ position: { x: box.width * 0.3, y: box.height / 2 } });
     await expect(viewer).toHaveJSProperty('wipe', 30);
-    const handle = viewer.locator('[part~="wipe-handle"]');
+    const handle = viewer.locator(comparison.wipeHandle);
     await handle.hover();
     await app.page.mouse.down();
     try {
@@ -114,7 +114,7 @@ test.describe('Image comparison', () => {
       await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
       const metrics = viewer.locator(comparison.metrics);
       await expect(metrics).toHaveText('50% changed');
-      await expect(viewer.locator('[part~="status-bar"]')).toContainText('Dimensions differ');
+      await expect(viewer.locator(comparison.statusBar)).toContainText('Dimensions differ');
       await expect.poll(centerRed).toBe(24);
       const gain = viewer.getByRole('slider', { name: 'Gain' });
       await gain.fill('7');
@@ -154,7 +154,7 @@ test.describe('Image comparison', () => {
     const viewer = await app.openComparison();
     await app.page.keyboard.press('3');
     await expect(viewer.locator(comparison.metrics)).toHaveText('0% changed');
-    await expect(viewer.locator('[part~="status-bar"]')).toContainText('Dimensions differ');
+    await expect(viewer.locator(comparison.statusBar)).toContainText('Dimensions differ');
     const info = app.page.locator(comparison.imageInfo);
     await expect(info).toContainText(/120×90.*80×60/);
     await viewer.getByRole('button', { name: 'Swap Base and Compare' }).click();
@@ -208,7 +208,7 @@ test.describe('Image comparison', () => {
     await selectImages(app);
     const viewer = await app.openComparison();
     await viewer.getByRole('button', { name: 'Side-by-Side' }).click();
-    await expect(viewer.locator('[part~="pane"]:visible')).toHaveCount(2);
+    await expect(viewer.locator(comparison.pane).filter({ visible: true })).toHaveCount(2);
     const cursor = viewer.getByRole('button', { name: 'Crosshair Cursor' });
     await cursor.click();
     await expect(cursor).toHaveAttribute('aria-pressed', 'true');
@@ -245,7 +245,7 @@ test.describe('Image comparison', () => {
       const metadata = info.locator('span + span');
       await expect(metadata).toHaveCount(2);
       expect(await metadata.evaluateAll(spans => spans.every(span => span.scrollWidth <= span.clientWidth))).toBe(true);
-      const roles = viewer.locator('[part~="flip-readout"]');
+      const roles = viewer.locator(comparison.roles);
       await expect(roles).toContainText(/Base: 1 · .*Compare: 2 · /);
       await viewer.getByRole('button', { name: 'Transform & Align' }).click();
       await viewer.getByRole('button', { name: 'Align top left' }).click();

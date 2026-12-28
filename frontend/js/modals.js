@@ -429,21 +429,30 @@ async function comparisonImageSource(id) {
 }
 
 function updateComparisonNotice() {
-    // Frozen frames have a separate 2048 px edge limit in y11n 0.4.1.
-    // A wide, short still can be reduced even below the sampling budget.
     const viewer = comparisonSession?.viewer;
     const result = viewer?.diffSummary;
-    const warn = comparisonSession?.largeFrame && viewer.mode === 'difference' && result?.status === 'ready'
-        && result.percentChanged === 0 && !result.sampled;
-    comparisonNotice.textContent = warn
-        ? 'When “Animation Frozen” appears, the viewer may scale down large frames. A zero result can miss fine detail.'
+    // In y11n 0.4.1, sampled only describes the measurement grid. The
+    // displayed still-frame canvas records any earlier reduction separately.
+    const reduced = viewer?.mode === 'difference' && result?.status === 'ready' && !result.sampled
+        && Array.from(viewer.shadowRoot.querySelectorAll('canvas[role="img"]:not([hidden])'))
+            .some(frame => frame.width < Number(frame.dataset.naturalWidth)
+                || frame.height < Number(frame.dataset.naturalHeight));
+    comparisonNotice.textContent = reduced
+        ? 'Diff uses a scaled-down frozen frame. Fine details may be missed.'
         : '';
 }
 
 function populateComparison(viewer, clips, urls) {
     viewer.addEventListener('y11n-diff-change', updateComparisonNotice);
     viewer.addEventListener('y11n-mode-change', updateComparisonNotice);
-    viewer.toggleAttribute('data-has-svg', clips.some(clip => clip.content_type.toLowerCase().startsWith('image/svg+xml')));
+    if (clips.some(clip => clip.content_type.toLowerCase().startsWith('image/svg+xml'))) {
+        viewer.setAttribute('data-has-svg', '');
+        // The SVG workspace is hidden while loading, including the viewport
+        // where the component normally parks focus during a retry.
+        viewer.addEventListener('y11n-retry', () => {
+            if (document.activeElement === viewer) comparisonClose.focus();
+        });
+    }
 
     const names = clips.map((clip, i) => clip.filename || `Image ${i + 1}`);
     const labels = names.map(name => {
@@ -467,13 +476,14 @@ function populateComparison(viewer, clips, urls) {
         const type = getFriendlyFileType(clip.content_type, name);
         const size = formatFileSize(clip.size);
         info.textContent = `${type} · ${size}`;
-        img.onload = ({ target }) => {
+        const showDimensions = ({ target }) => {
+            if (target.src !== img.src || !target.naturalWidth) return;
             info.textContent = `${target.naturalWidth}×${target.naturalHeight} · ${type} · ${size}`;
-            if (viewer === comparisonSession?.viewer && Math.max(target.naturalWidth, target.naturalHeight) > 2048) {
-                comparisonSession.largeFrame = true;
-                updateComparisonNotice();
-            }
         };
+        img.onload = showDimensions;
+        // Retry reloads the displayed image, leaving its slotted input in
+        // the failed state. Use the same successful load for the header.
+        viewer.shadowRoot?.addEventListener('load', showDimensions, true);
         entry.append(filename, info);
         img.src = urls[index];
         viewer.append(img);
@@ -487,15 +497,6 @@ function populateComparison(viewer, clips, urls) {
             comparisonInfo.replaceChildren(entries[detail.baseIndex], entries[1 - detail.baseIndex]);
         }
     });
-    viewer.addEventListener('y11n-retry', ({ detail }) => {
-        const img = viewer.children[detail.index];
-        if (img.naturalWidth) return;
-        // Writing to a slotted src would reset the component's in-flight retry.
-        // Read the new dimensions separately, leaving the pair intact.
-        const probe = new Image();
-        probe.onload = img.onload;
-        probe.src = img.src;
-    });
 }
 
 async function openComparisonModal(opener) {
@@ -503,7 +504,7 @@ async function openComparisonModal(opener) {
     const clips = Array.from(selectedIds, id => renderedClipsById.get(id));
     // Closing while the script or images are in flight must never let their
     // completion replace a subsequent pair.
-    const session = { viewer: null, pendingMode: null, objectURLs: [], largeFrame: false };
+    const session = { viewer: null, pendingMode: null, objectURLs: [] };
     comparisonSession = session;
     comparisonStatus.textContent = 'Loading images…';
     comparisonModal.removeAttribute('inert');

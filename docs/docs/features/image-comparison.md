@@ -27,7 +27,7 @@ Both images are drawn against black. Transparent or uncovered areas can match so
 
 Large comparisons use a smaller grid and are marked **sampled**. A sample can miss small changes. When the sample finds no change, the viewer marks the result **inconclusive**.
 
-Diff freezes animations and images it can't verify as still. When **Animation Frozen** appears, the viewer can reduce those frames to 2,048 pixels on the longest side, even when the comparison grid fits. Check the originals for fine detail.
+Diff freezes animations and images it can't verify as still. The viewer can reduce those frames to 2,048 pixels on the longest side, even when the comparison grid fits. If you see a **scaled-down frozen frame** notice, the percentage describes the smaller preview. Check the originals for fine detail.
 
 ## Choose a view
 

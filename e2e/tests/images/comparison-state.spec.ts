@@ -124,7 +124,7 @@ test.describe('Comparison state', () => {
   test('the alignment panel scrolls inside the locked comparison dialog', async ({ app }) => {
     const viewer = await app.openComparison();
     await viewer.getByRole('button', { name: 'Transform & Align' }).click();
-    const panel = viewer.locator('[part~="inspector"]');
+    const panel = viewer.locator(comparison.inspector);
     const pageY = await app.page.evaluate(() => window.scrollY);
     // Target the panel itself. Locating a lower control would auto-scroll it
     // into view even when the document's scroll lock blocks the wheel.
@@ -157,7 +157,7 @@ test.describe('Comparison state', () => {
     await viewer.getByRole('button', { name: 'Stretch', exact: true }).click();
     await close.focus();
     await keys.press('Shift+Tab');
-    await expect(viewer.locator('[part~="inspector"] :focus')).toHaveCount(1);
+    await expect(viewer.locator(comparison.inspector).locator(':focus')).toHaveCount(1);
     await keys.press('Tab');
     await expect(close).toBeFocused();
     await keys.press('Escape');

@@ -101,6 +101,15 @@ test('a failed viewer download or image request is recoverable on the same page'
     const retry = viewer.getByRole('button', { name: /retry/i });
     await expect(retry).toBeVisible();
     await page.unroute(url);
+    // Let revalidation succeed while the first image load still fails.
+    // Metadata must come from the same load that eventually renders.
+    let attempts = 0;
+    await page.route(url, route => {
+      if (route.request().resourceType() === 'image' && ++attempts === 1) return route.abort();
+      return route.continue();
+    });
+    await retry.click();
+    await expect.poll(() => attempts).toBe(1);
     await retry.click();
     await expect(page.locator(comparison.imageInfo)).toContainText('200×150');
     await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
@@ -124,8 +133,44 @@ test('SVGs use their own dimensions even when WebKit lays out a loading pair', a
     const viewer = page.locator(comparison.viewer);
     await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
     // Both have the same size. Only a narrow ring should differ.
-    await expect(viewer.locator('[part~="status-bar"]')).toContainText('2 images · 600×320');
+    await expect(viewer.locator(comparison.statusBar)).toContainText('2 images · 600×320');
     await expect(viewer.locator(comparison.metrics)).toHaveText(/^0\.\d+% changed$/);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('focus stays in Compare while an SVG retry is waiting for the server', async ({ page }) => {
+  const server = await spawnServer();
+  try {
+    const images = ['red', 'blue'].map(fill => Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320"><rect width="100%" height="100%" fill="${fill}"/></svg>`,
+    ));
+    const ids = await selectPair(page, server, images, 'svg');
+    const url = `**/clips/${ids[1]}/data?preview=1`;
+    await page.route(url, route => route.abort());
+    await compare(page);
+    const viewer = page.locator(comparison.viewer);
+    const retry = viewer.getByRole('button', { name: /retry/i });
+    await expect(retry).toBeVisible();
+    await page.unroute(url);
+    let release!: () => void;
+    const loading = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url, async route => {
+      await loading;
+      await route.continue();
+    });
+    try {
+      await retry.press('Enter');
+      await expect(page.locator(comparison.closeButton)).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(viewer.getByRole('button', { name: 'Side-by-Side' })).toBeFocused();
+    } finally {
+      release();
+    }
+    await expect(page.locator(comparison.imageInfo)).toContainText(/600×320.*600×320/);
+    await page.keyboard.press('3');
+    await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
   } finally {
     await server.stop();
   }
@@ -158,20 +203,31 @@ test('a sampled black-on-black result stays explicitly inconclusive', async ({ p
   }
 });
 
+// The images load but their animation check cannot verify a static frame.
+async function forceFrozenPreview(page: Page) {
+  await page.route('**/clips/*/data?preview=1', route =>
+    route.request().resourceType() === 'fetch' ? route.abort() : route.continue());
+}
+
 test('a wide frozen preview qualifies a zero result even below the sampling budget', async ({ page }) => {
   const server = await spawnServer();
   try {
     await selectPair(page, server, await blackPair(page, 4096, 128));
-    // The images load but their animation check cannot verify a static frame.
-    await page.route('**/clips/*/data?preview=1', route =>
-      route.request().resourceType() === 'fetch' ? route.abort() : route.continue());
-    await compare(page);
     const viewer = page.locator(comparison.viewer);
+    const notice = page.locator(comparison.notice);
+    // At full resolution the same pair needs no reduction warning.
+    await compare(page);
+    await page.keyboard.press('3');
+    await expect(viewer.locator(comparison.metrics)).toHaveText('0% changed');
+    await expect(notice).toBeEmpty();
+    await page.keyboard.press('Escape');
+
+    await forceFrozenPreview(page);
+    await compare(page);
     await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
     await expect(viewer.getByRole('button', { name: 'Animation Frozen' })).toBeVisible();
     await expect(viewer.locator(comparison.metrics)).toHaveText('0% changed');
-    const notice = page.locator(comparison.notice);
-    await expect(notice).toContainText('can miss fine detail');
+    await expect(notice).toContainText('scaled-down frozen frame');
     await expect(notice).toBeInViewport();
     await page.keyboard.press('1');
     await expect(viewer).toHaveJSProperty('mode', 'fade');
@@ -182,6 +238,20 @@ test('a wide frozen preview qualifies a zero result even below the sampling budg
     await expect(notice).toBeEmpty();
     await page.keyboard.press('Escape');
     await expect(notice).toBeEmpty();
+  } finally {
+    await server.stop();
+  }
+});
+
+test('a reduced frozen frame qualifies a nonzero percentage too', async ({ page }) => {
+  const server = await spawnServer();
+  try {
+    await selectPair(page, server, [generateTestImage(4096, 128, 'red'), generateTestImage(4096, 128, 'blue')]);
+    await forceFrozenPreview(page);
+    await compare(page);
+    await page.keyboard.press('3');
+    await expect(page.locator(comparison.viewer).locator(comparison.metrics)).toHaveText('100% changed');
+    await expect(page.locator(comparison.notice)).toContainText('scaled-down frozen frame');
   } finally {
     await server.stop();
   }
