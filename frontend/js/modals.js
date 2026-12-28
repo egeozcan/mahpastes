@@ -572,9 +572,15 @@ function closeComparisonModal() {
     comparisonModal.classList.remove('active');
     comparisonModal.setAttribute('inert', '');
     comparisonFrameObserver.disconnect();
-    comparisonSession?.viewer?.remove();
-    for (const url of comparisonSession?.objectURLs || []) URL.revokeObjectURL(url);
+    const session = comparisonSession;
     comparisonSession = null;
+    if (session?.viewer) {
+        session.viewer.remove();
+        // Detaching alone lets a pending Retry start another image load
+        // after revalidation. Clearing the pair invalidates that retry.
+        session.viewer.images = [];
+    }
+    for (const url of session?.objectURLs || []) URL.revokeObjectURL(url);
     comparisonStatus.textContent = '';
     comparisonNotice.textContent = '';
     comparisonInfo.replaceChildren();

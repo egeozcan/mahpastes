@@ -119,6 +119,49 @@ test('a failed viewer download or image request is recoverable on the same page'
   }
 });
 
+test('closing during Retry stops the detached viewer from requesting another preview', async ({ page }) => {
+  const server = await spawnServer();
+  try {
+    const ids = await selectPair(page, server, [generateTestImage(), generateTestImage(200, 150, 'green')]);
+    const url = `**/clips/${ids[1]}/data?preview=1`;
+    await page.route(url, route => route.abort());
+    await compare(page);
+    const viewer = page.locator(comparison.viewer);
+    const retry = viewer.getByRole('button', { name: /retry/i });
+    await expect(retry).toBeVisible();
+    await page.unroute(url);
+
+    // Let Retry's cache revalidation finish only after the viewer is gone.
+    const requests: string[] = [];
+    let release!: () => void;
+    const paused = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url, async route => {
+      requests.push(route.request().resourceType());
+      await paused;
+      await route.continue();
+    });
+    const revalidation = page.waitForResponse(url);
+    try {
+      await retry.click();
+      await expect.poll(() => requests).toEqual(['fetch']);
+      await page.keyboard.press('Escape');
+      await expect(viewer).toHaveCount(0);
+    } finally {
+      release();
+    }
+    await (await revalidation).finished();
+    // Let the response handler and any image load it schedules run.
+    await page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    });
+    expect(requests).toEqual(['fetch']);
+    await expect(page.locator(comparison.imageInfo)).toBeEmpty();
+  } finally {
+    await server.stop();
+  }
+});
+
 test('SVGs use their own dimensions even when WebKit lays out a loading pair', async ({ page }) => {
   const server = await spawnServer();
   try {
