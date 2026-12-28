@@ -173,7 +173,7 @@ function showPathPasteDialog(probes) {
     dialogContent.classList.remove('scale-95');
     dialogContent.classList.add('scale-100');
 
-    pathPasteOpener = document.activeElement;
+    if (!dialog.contains(document.activeElement)) pathPasteOpener = focusedControl();
     if (pathPasteFocusTrapCleanup) pathPasteFocusTrapCleanup();
     pathPasteFocusTrapCleanup = trapFocus(dialog);
     setTimeout(() => fileBtn.focus(), 100);

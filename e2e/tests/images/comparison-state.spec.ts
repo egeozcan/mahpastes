@@ -106,6 +106,33 @@ test.describe('Comparison state', () => {
     await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
   });
 
+  test('cancelling a pasted path prompt returns to the focused viewer button', async ({ app }) => {
+    const viewer = await app.openComparison();
+    const align = viewer.getByRole('button', { name: 'Transform & Align' });
+    await align.focus();
+    const choice = app.page.evaluate(() => (window as any).showPathPasteDialog([
+      { path: '/tmp/image.png', name: 'image.png', size: 1024 },
+    ]));
+    await expect(app.page.locator(selectors.pathPaste.fileButton)).toBeFocused();
+    await app.page.keyboard.press('Escape');
+    expect(await choice).toBeNull();
+    await expect(align).toBeFocused();
+  });
+
+  test('the alignment panel scrolls inside the locked comparison dialog', async ({ app }) => {
+    const viewer = await app.openComparison();
+    await viewer.getByRole('button', { name: 'Transform & Align' }).click();
+    const panel = viewer.locator('[part~="inspector"]');
+    const pageY = await app.page.evaluate(() => window.scrollY);
+    // Target the panel itself. Locating a lower control would auto-scroll it
+    // into view even when the document's scroll lock blocks the wheel.
+    await panel.hover();
+    await app.page.mouse.wheel(0, 650);
+    await expect.poll(() => panel.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await expect(viewer.getByRole('spinbutton').last()).toBeInViewport();
+    expect(await app.page.evaluate(() => window.scrollY)).toBe(pageY);
+  });
+
   test('Tab wraps through the shadow controls, including the expanded inspector', async ({ app }) => {
     const viewer = await app.openComparison();
     const close = app.page.locator(comparison.closeButton);

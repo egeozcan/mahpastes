@@ -46,12 +46,13 @@ window.__testHelpers = {};
         return false;
     }
 
-    function modalCanConsumeScroll(target, deltaX, deltaY) {
-        if (!(target instanceof Element)) return false;
-        const modal = target.closest(openModalSelector);
+    function modalCanConsumeScroll(event, deltaX, deltaY) {
+        const modal = event.target.closest?.(openModalSelector);
         if (!modal) return false;
 
-        for (let element = target; element; element = element.parentElement) {
+        // The document sees the host as the target for events inside a web
+        // component. Its scrollable panels are only on the composed path.
+        for (const element of event.composedPath()) {
             if (canConsumeScroll(element, deltaX, deltaY)) return true;
             if (element === modal) break;
         }
@@ -65,7 +66,7 @@ window.__testHelpers = {};
     }, { passive: true });
 
     document.addEventListener('wheel', (event) => {
-        if (!documentScrollLocked || modalCanConsumeScroll(event.target, event.deltaX, event.deltaY)) return;
+        if (!documentScrollLocked || modalCanConsumeScroll(event, event.deltaX, event.deltaY)) return;
         event.preventDefault();
     }, { capture: true, passive: false });
 
@@ -86,7 +87,7 @@ window.__testHelpers = {};
         const deltaY = lastTouchY - currentTouchY;
         lastTouchX = currentTouchX;
         lastTouchY = currentTouchY;
-        if (!modalCanConsumeScroll(event.target, deltaX, deltaY)) event.preventDefault();
+        if (!modalCanConsumeScroll(event, deltaX, deltaY)) event.preventDefault();
     }, { capture: true, passive: false });
 
     const clearTouch = () => {
