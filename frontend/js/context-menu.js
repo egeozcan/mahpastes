@@ -430,12 +430,6 @@ const ContextMenu = (() => {
 
     function setupKeyboard(menu) {
         menu.addEventListener('keydown', (e) => {
-            // Opening a menu moves focus to its first item. Don't let a held
-            // activation key immediately run that item or a submenu action.
-            if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
-                e.preventDefault();
-                return;
-            }
             // If a submenu is open, handle its keyboard first
             if (activeSubmenu && activeSubmenu.contains(document.activeElement)) {
                 handleSubmenuKeyboard(e);
@@ -478,7 +472,8 @@ const ContextMenu = (() => {
             case 'Enter':
             case ' ':
                 e.preventDefault();
-                if (idx >= 0) {
+                // The key that opened the menu can still be down as focus moves.
+                if (!e.repeat && idx >= 0) {
                     const focused = items[idx];
                     if (focused.classList.contains('card-menu-submenu-trigger')) {
                         openSubmenu(focused);
@@ -533,7 +528,7 @@ const ContextMenu = (() => {
             case 'Enter':
             case ' ':
                 e.preventDefault();
-                if (idx >= 0) {
+                if (!e.repeat && idx >= 0) {
                     items[idx].click();
                 }
                 break;

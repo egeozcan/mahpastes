@@ -127,7 +127,7 @@ test.describe('Bulk Operations', () => {
   });
 
   test.describe('Bulk Download', () => {
-    test('should trigger download for selected clips', async ({ app }) => {
+    test('holding Enter or Space requests one download per press', async ({ app }) => {
       const files = await Promise.all([
         createTempFile(generateTestImage(50, 50, [255, 0, 0]), 'png'),
         createTempFile(generateTestText('download-test'), 'txt'),
@@ -136,10 +136,28 @@ test.describe('Bulk Operations', () => {
       await app.uploadFiles(files);
       await app.selectAll();
 
-      // Note: Actual download triggers native dialog
-      // We can verify the button is clickable
       const downloadBtn = app.page.locator('#bulk-download-btn');
       await expect(downloadBtn).toBeEnabled();
+      // Count calls at the boundary that would open a native save dialog.
+      const downloads = await app.page.evaluateHandle(() => {
+        const api = window.go.main.App;
+        const original = api.BulkDownloadToFile;
+        const sizes: number[] = [];
+        api.BulkDownloadToFile = async (ids: number[]) => { sizes.push(ids.length); return ''; };
+        return { sizes, restore: () => { api.BulkDownloadToFile = original; } };
+      });
+      try {
+        await downloadBtn.focus();
+        for (const key of ['Enter', 'Space']) {
+          await app.page.keyboard.down(key);
+          await app.page.keyboard.down(key);
+          await app.page.keyboard.up(key);
+        }
+        expect(await downloads.evaluate(d => d.sizes)).toEqual([2, 2]);
+      } finally {
+        await downloads.evaluate(d => d.restore());
+        await downloads.dispose();
+      }
     });
   });
 

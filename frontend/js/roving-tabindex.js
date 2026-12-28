@@ -124,7 +124,8 @@ const RovingTabindex = (() => {
                     break;
                 case 'Enter':
                 case ' ':
-                    if (onActivate) onActivate(items[currentIdx], currentIdx);
+                    // Navigation can repeat, but a held key should run a command only once.
+                    if (onActivate && !e.repeat) onActivate(items[currentIdx], currentIdx);
                     e.preventDefault();
                     return;
                 default:
