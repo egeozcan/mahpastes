@@ -37,6 +37,11 @@ test.describe('Comparison state', () => {
     await keys.up('s');
     await expect(viewer).toHaveJSProperty('activeIndex', 1);
     await expect(app.page.locator(comparison.imageInfo)).toContainText(/green\.png.*red\.png/);
+    await viewer.getByRole('button', { name: 'Swap Base and Compare' }).focus();
+    await keys.down('Enter');
+    await keys.down('Enter');
+    await keys.up('Enter');
+    await expect(viewer).toHaveJSProperty('activeIndex', 0);
     await keys.press('3');
     await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
     await keys.press('ArrowRight');
@@ -144,6 +149,26 @@ test.describe('Comparison state', () => {
     await expect(viewer.locator(':focus')).toHaveCount(1);
     await app.page.keyboard.press('Escape');
     await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
+  });
+
+  test('Quick Paste returns focus to Compare and releases the viewer when it closes', async ({ app }) => {
+    const { page } = app;
+    const viewer = await app.openComparison();
+    const swap = viewer.getByRole('button', { name: 'Swap Base and Compare' });
+    await swap.focus();
+    // Use the desktop picker without moving focus to its Settings launcher.
+    await page.getByText('Try Quick Paste', { exact: true }).evaluate((button: HTMLButtonElement) => button.click());
+    await expect(page.getByRole('combobox', { name: 'Search active clips' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(swap).toBeFocused();
+    const ref = await viewer.evaluateHandle(el => new WeakRef(el));
+    await page.keyboard.press('Escape');
+    await expect(page.locator(selectors.bulk.moreButton)).toBeFocused();
+    await expect.poll(async () => {
+      await page.requestGC();
+      return ref.evaluate(weak => !weak.deref());
+    }).toBe(true);
+    await ref.dispose();
   });
 
   test('cancelling a pasted path prompt returns to the focused viewer button', async ({ app }) => {

@@ -769,14 +769,15 @@ const ShortcutManager = (() => {
         document.addEventListener('keyup', e => comparisonKeys.delete(e.code || e.key), true);
         document.addEventListener('keydown', e => {
             // Opening and closing Compare moves focus during keydown. Keep
-            // repeats on the same side of the dialog, including native Enter
-            // on Close and shortcuts rebound to a gallery key.
+            // repeats on the same side of the dialog. Holding Enter on a
+            // viewer button (e.g. Swap) must not send repeated clicks either.
             const key = e.code || e.key;
             const inComparison = comparison?.contains(e.target) ?? false;
             if (!e.repeat) {
                 if (inComparison) comparisonKeys.add(key);
                 else comparisonKeys.delete(key);
-            } else if (inComparison !== comparisonKeys.has(key)) {
+            } else if (inComparison !== comparisonKeys.has(key)
+                || (inComparison && e.key === 'Enter' && e.composedPath()[0].tagName === 'BUTTON')) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
                 return;

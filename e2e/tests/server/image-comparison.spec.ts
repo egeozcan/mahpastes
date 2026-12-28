@@ -3,7 +3,7 @@ import { authedRequestContext, spawnServer, type ServerHandle } from '../../fixt
 import { selectors } from '../../helpers/selectors';
 import { generateTestImage } from '../../helpers/test-data';
 
-const { comparison } = selectors;
+const { comparison, gallery } = selectors;
 
 async function selectPair(page: Page, server: ServerHandle, images: Buffer[], format: 'png' | 'svg' = 'png') {
   const ctx = await authedRequestContext(request, server);
@@ -27,14 +27,14 @@ async function selectPair(page: Page, server: ServerHandle, images: Buffer[], fo
   await page.getByRole('button', { name: /sign in/i }).click();
   await page.waitForURL(server.url + '/');
   for (const id of ids) {
-    await page.locator(`#gallery > li[data-id="${id}"] .clip-checkbox`).check({ force: true });
+    await page.locator(gallery.clipCardById(String(id))).locator(gallery.clipCheckbox).check({ force: true });
   }
   return ids;
 }
 
 async function compare(page: Page) {
   await page.locator(selectors.bulk.moreButton).click();
-  await page.locator('.card-menu-dropdown [data-action="compare"]').click();
+  await page.getByRole('menuitem', { name: 'Compare', exact: true }).click();
 }
 
 test('the embedded viewer uses protected full images and measures locally, even for a one-level change', async ({ page }) => {
@@ -70,7 +70,7 @@ test('the embedded viewer uses protected full images and measures locally, even 
     await page.keyboard.press('Escape');
 
     // The existing 64 MiB ceiling must apply before handing any URL to the component.
-    await page.locator(`#gallery > li[data-id="${ids[0]}"]`).evaluate(el => {
+    await page.locator(gallery.clipCardById(String(ids[0]))).evaluate(el => {
       (el as HTMLElement).dataset.size = String(65 * 1024 * 1024);
     });
     requests.length = 0;
