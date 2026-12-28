@@ -145,6 +145,12 @@ test.describe('Comparison state', () => {
     await expect(viewer.getByRole('button', { name: 'Stretch to match' })).toBeFocused();
     await keys.press('Tab');
     await expect(close).toBeFocused();
+    // Clicking a filename focuses the dialog, just before its first tab stop.
+    await app.page.locator(comparison.imageInfo).getByTitle('red.png').click();
+    await keys.press('Shift+Tab');
+    await expect(viewer.getByRole('button', { name: 'Stretch to match' })).toBeFocused();
+    await keys.press('Tab');
+    await expect(close).toBeFocused();
     await viewer.getByRole('button', { name: 'Transform & Align' }).click();
     await viewer.getByRole('button', { name: 'Stretch', exact: true }).click();
     await close.focus();

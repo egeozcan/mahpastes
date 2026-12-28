@@ -354,7 +354,8 @@ function trapFocus(container) {
         const last = focusable[focusable.length - 1];
 
         const active = e.composedPath()[0];
-        if (e.shiftKey && active === first) {
+        // Clicking a dialog's plain text can focus the container itself.
+        if (e.shiftKey && (active === first || active === container)) {
             last.focus();
             e.preventDefault();
         } else if (!e.shiftKey && active === last) {
