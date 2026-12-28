@@ -32,7 +32,9 @@ test.describe('Comparison state', () => {
     await expect(viewer).toHaveJSProperty('mode', 'wipe');
     await keys.press('ArrowLeft');
     await expect(viewer).toHaveJSProperty('wipe', 45);
-    await keys.press('s');
+    await keys.down('s');
+    await keys.down('s'); // A held key repeats without another deliberate swap.
+    await keys.up('s');
     await expect(viewer).toHaveJSProperty('activeIndex', 1);
     await expect(app.page.locator(comparison.imageInfo)).toContainText(/green\.png.*red\.png/);
     await keys.press('3');

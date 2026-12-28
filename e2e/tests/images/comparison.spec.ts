@@ -84,9 +84,25 @@ test.describe('Image comparison', () => {
   });
 
   test('Diff measures pixels locally, shows regions, and keeps Gain separate from the result', async ({ app }) => {
-    // Half the reference area is red on black, the rest is black on black.
-    await selectImages(app, generateTestImage(100, 100, 'black'), generateTestImage(50, 100, 'red'));
+    // Half the reference is dim red on black. Leave headroom for 7× Gain.
+    await selectImages(app, generateTestImage(100, 100, 'black'), generateTestImage(50, 100, [24, 0, 0]));
     const viewer = await app.openComparison();
+    // Sample the composited map, including the viewer's filters.
+    const centerRed = async () => {
+      const box = (await viewer.locator(comparison.viewport).boundingBox())!;
+      const pixel = await app.page.screenshot({
+        clip: { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2), width: 1, height: 1 },
+        scale: 'css',
+      });
+      return app.page.evaluate(async data => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + data;
+        await img.decode();
+        const ctx = document.createElement('canvas').getContext('2d')!;
+        ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, 1, 1).data[0];
+      }, pixel.toString('base64'));
+    };
     const calls = await app.page.evaluateHandle(() => {
       const api = window.go.main.App;
       const original = api.GetImageDiff;
@@ -99,11 +115,14 @@ test.describe('Image comparison', () => {
       const metrics = viewer.locator(comparison.metrics);
       await expect(metrics).toHaveText('50% changed');
       await expect(viewer.locator('[part~="status-bar"]')).toContainText('Dimensions differ');
-      await viewer.getByText('Diff Breakdown', { exact: true }).click();
-      await expect(viewer.getByRole('table').locator('tbody tr')).toHaveCount(9);
+      await expect.poll(centerRed).toBe(24);
       const gain = viewer.getByRole('slider', { name: 'Gain' });
       await gain.fill('7');
       await expect(viewer).toHaveJSProperty('diffGain', 7);
+      await expect.poll(centerRed).toBe(168);
+      await expect(metrics).toHaveText('50% changed');
+      await viewer.getByText('Diff Breakdown', { exact: true }).click();
+      await expect(viewer.getByRole('table').locator('tbody tr')).toHaveCount(9);
       await viewer.getByRole('button', { name: 'Invert' }).click();
       await expect(metrics).toHaveText('50% changed');
       await viewer.getByRole('button', { name: 'Stretch to match' }).click();

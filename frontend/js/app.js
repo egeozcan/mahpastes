@@ -1953,7 +1953,7 @@ window.addEventListener('load', async () => {
         ShortcutManager.register({
             id: 'compare-swap', label: 'Swap Images', category: 'comparison',
             defaultKey: 's', context: 'comparison',
-            callback: () => comparisonSession?.viewer?.swapPair()
+            callback: e => { if (!e?.repeat) comparisonSession?.viewer?.swapPair(); }
         });
         ShortcutManager.register({
             id: 'compare-zoom-in', label: 'Zoom In', category: 'comparison',
