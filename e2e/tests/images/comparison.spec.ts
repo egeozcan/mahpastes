@@ -4,6 +4,12 @@ import { selectors } from '../../helpers/selectors';
 
 const { comparison } = selectors;
 
+async function holdEscape({ page }: AppHelper) {
+  await page.keyboard.down('Escape');
+  await page.keyboard.down('Escape');
+  await page.keyboard.up('Escape');
+}
+
 async function selectImages(
   app: AppHelper,
   a = generateTestImage(200, 150, 'red'),
@@ -56,6 +62,7 @@ test.describe('Image comparison', () => {
     const viewer = app.page.locator(comparison.viewer);
     await viewer.getByRole('button', { name: 'Wipe', exact: true }).click();
     const divider = viewer.getByRole('slider', { name: 'Wipe divider' });
+    await expect(divider).toBeEnabled();
     await expect(divider).toHaveValue('50');
     const viewport = viewer.locator(comparison.viewport);
     const box = (await viewport.boundingBox())!;
@@ -67,7 +74,7 @@ test.describe('Image comparison', () => {
     try {
       await app.page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
       await expect(viewer).toHaveJSProperty('wipe', 60);
-      await app.page.keyboard.press('Escape');
+      await holdEscape(app);
     } finally {
       await app.page.mouse.up();
     }
@@ -212,7 +219,7 @@ test.describe('Image comparison', () => {
     const cursor = viewer.getByRole('button', { name: 'Crosshair Cursor' });
     await cursor.click();
     await expect(cursor).toHaveAttribute('aria-pressed', 'true');
-    await app.page.keyboard.press('Escape');
+    await holdEscape(app);
     await expect(cursor).toHaveAttribute('aria-pressed', 'false');
     await viewer.getByRole('button', { name: 'Toggle', exact: true }).click();
     await viewer.locator(comparison.viewport).press('Space');

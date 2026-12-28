@@ -1983,7 +1983,8 @@ window.addEventListener('load', async () => {
         ShortcutManager.register({
             id: 'compare-close', label: 'Close Comparison', category: 'comparison',
             defaultKey: 'Escape', context: 'comparison',
-            callback: () => closeComparisonModal()
+            // y11n may already have consumed the press to cancel a drag or crosshair.
+            callback: e => { if (!e?.repeat) closeComparisonModal(); }
         });
 
         // --- Editor shortcuts ---

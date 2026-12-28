@@ -170,7 +170,9 @@ test('capture documentation screenshots', async ({ app, tempDir }) => {
   await app.selectClip(imageFiles[4]);
   const comparison = await app.openComparison();
   await comparison.getByRole('button', { name: 'Wipe', exact: true }).click();
-  await expect(comparison.getByRole('slider', { name: 'Wipe divider' })).toHaveValue('50');
+  const divider = comparison.getByRole('slider', { name: 'Wipe divider' });
+  await expect(divider).toBeEnabled();
+  await expect(divider).toHaveValue('50');
   await app.page.mouse.move(1, 1);
   await app.page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'image-comparison.png'), animations: 'disabled' });
   await comparison.getByRole('button', { name: 'Diff', exact: true }).click();
