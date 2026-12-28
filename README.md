@@ -18,7 +18,7 @@ Documentation: https://egeozcan.github.io/mahpastes/
 - **Tags** — Tag clips, filter by tag, and hide noisy tags from default gallery view
 - **Image Editor** — Annotate images with brush, shapes, and text tools
 - **Text Editor** — Edit text and code clips directly
-- **Image Comparison** — Compare two images with fade, slider, or diff modes
+- **Image Comparison** — Align two images, wipe between them, or see which pixels changed with [y11n-image-compare](https://github.com/egeozcan/y11n-image-compare)
 - **Bulk Actions** — Select multiple clips to tag, archive, download, or delete
 - **Search** — Filter clips by filename or type
 - **Watch Folders** — Auto-import files from monitored directories

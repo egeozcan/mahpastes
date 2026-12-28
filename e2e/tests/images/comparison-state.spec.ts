@@ -1,70 +1,159 @@
 import { test, expect } from '../../fixtures/test-fixtures';
 import { selectors } from '../../helpers/selectors';
-import { createTempFile, generateTestImage } from '../../helpers/test-data';
-import * as path from 'path';
+import { generateTestImage } from '../../helpers/test-data';
 
-async function openPair(app: any): Promise<void> {
-  const a = await createTempFile(generateTestImage(60, 60, [255, 0, 0]), 'png');
-  const b = await createTempFile(generateTestImage(60, 60, [250, 10, 0]), 'png');
-  await app.uploadFile(a);
-  await app.uploadFile(b);
-  await app.selectClips([path.basename(a), path.basename(b)]);
-  await app.openComparison();
-}
+const { comparison } = selectors;
 
 test.describe('Comparison state', () => {
-  test.afterEach(async ({ app }) => {
-    await app.page.evaluate(() => {
+  test.beforeEach(async ({ app }) => {
+    await app.page.locator(selectors.upload.fileInput).setInputFiles(
+      ['red', 'green', 'blue'].map((color, i) => ({
+        name: color + '.png', mimeType: 'image/png', buffer: generateTestImage(120 + i * 10, 90, color),
+      })),
+    );
+    await app.expectClipCount(3);
+    await app.selectClips(['red.png', 'green.png']);
+  });
+
+  test('comparison keys control the viewer once, but native inputs keep their own keys', async ({ app }) => {
+    const keys = app.page.keyboard;
+    await app.tabTo('#bulk-toolbar button', { maxTabs: 50 });
+    await keys.press('Home');
+    await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
+    await keys.press('Enter');
+    await expect(app.page.getByRole('menuitem', { name: 'Compare', exact: true })).toBeFocused();
+    await keys.press('Enter');
+    const viewer = app.page.locator(comparison.viewer);
+    await expect(viewer).toHaveJSProperty('mode', 'fade');
+    await expect(app.page.locator(comparison.closeButton)).toBeFocused();
+    await keys.press('ArrowRight');
+    await expect(viewer).toHaveJSProperty('fade', 55);
+    await keys.press('2');
+    await expect(viewer).toHaveJSProperty('mode', 'wipe');
+    await keys.press('ArrowLeft');
+    await expect(viewer).toHaveJSProperty('wipe', 45);
+    await keys.press('s');
+    await expect(viewer).toHaveJSProperty('activeIndex', 1);
+    await expect(app.page.locator(comparison.imageInfo)).toContainText(/green\.png.*red\.png/);
+    await keys.press('3');
+    await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
+    await keys.press('ArrowRight');
+    await expect(viewer).toHaveJSProperty('diffGain', 2);
+    await keys.press('1');
+    await expect(viewer).toHaveJSProperty('mode', 'fade');
+    await keys.press('+');
+    const zoomedIn = await viewer.evaluate((el: any) => el.zoom);
+    expect(zoomedIn).toBeGreaterThan(0);
+    await keys.press('-');
+    expect(await viewer.evaluate((el: any) => el.zoom)).toBeLessThan(zoomedIn);
+    await keys.press('0');
+    await expect(viewer).toHaveJSProperty('zoom', 0);
+    const slider = viewer.getByRole('slider', { name: 'Fade' });
+    await slider.fill('40');
+    await slider.press('ArrowLeft');
+    await expect(viewer).toHaveJSProperty('fade', 39);
+    await keys.press('3');
+    await expect(viewer).toHaveJSProperty('mode', 'fade');
+    await viewer.getByRole('button', { name: 'Transform & Align' }).click();
+    const offset = viewer.getByRole('spinbutton').first();
+    await offset.fill('32');
+    await offset.press('Enter');
+    await expect(offset).toHaveValue('32');
+    await expect(viewer).toHaveJSProperty('mode', 'fade');
+    await keys.press('Escape');
+    await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
+    expect(await app.getSelectedCount()).toBe(2);
+  });
+
+  test('Tab wraps through the shadow controls, including the expanded inspector', async ({ app }) => {
+    const viewer = await app.openComparison();
+    const close = app.page.locator(comparison.closeButton);
+    const keys = app.page.keyboard;
+    await keys.press('Tab');
+    await expect(viewer.getByRole('button', { name: 'Side-by-Side' })).toBeFocused();
+    await keys.press('Shift+Tab');
+    await expect(close).toBeFocused();
+    await keys.press('Shift+Tab');
+    await expect(viewer.getByRole('button', { name: 'Stretch to match' })).toBeFocused();
+    await keys.press('Tab');
+    await expect(close).toBeFocused();
+    await viewer.getByRole('button', { name: 'Transform & Align' }).click();
+    await viewer.getByRole('button', { name: 'Stretch', exact: true }).click();
+    await close.focus();
+    await keys.press('Shift+Tab');
+    await expect(viewer.locator('[part~="inspector"] :focus')).toHaveCount(1);
+    await keys.press('Tab');
+    await expect(close).toBeFocused();
+    await keys.press('Escape');
+    await expect(viewer).toHaveCount(0);
+  });
+
+  test('a saved Diff shortcut replaces the default, even with the viewport focused', async ({ app }) => {
+    const viewer = await app.openComparison();
+    const manager = await app.page.evaluateHandle(() => {
+      // @ts-ignore - classic script global
+      return ShortcutManager;
+    });
+    try {
+      await manager.evaluate(async m => {
+        m.setOverride('compare-mode-diff', 'k');
+        await m.saveUserOverrides();
+        await m.loadUserOverrides();
+      });
+      const stage = viewer.locator(comparison.viewport);
+      await stage.press('3');
+      await expect(viewer).toHaveJSProperty('mode', 'fade');
+      await stage.press('k');
+      await expect(viewer).toHaveJSProperty('mode', 'difference');
+      await stage.press('2');
+      await expect(viewer).toHaveJSProperty('mode', 'wipe');
+      await expect(viewer).toHaveJSProperty('activeIndex', 0);
+    } finally {
+      await manager.evaluate(m => m.setOverride('compare-mode-diff', '3'));
+      await manager.dispose();
+    }
+  });
+
+  test('completion of a closed comparison cannot replace a new pair', async ({ app }) => {
+    const finish = await app.page.evaluateHandle(() => {
       const w = window as any;
-      w.__restoreGetImageDiff?.();
-      delete w.__restoreGetImageDiff;
-      delete w.__diffCalls;
+      const original = w.getImageDataUrl;
+      let release!: () => void;
+      const blocked = new Promise<void>(resolve => { release = resolve; });
+      w.getImageDataUrl = async (id: number) => { await blocked; return original(id); };
+      const opening = w.openComparisonModal();
+      w.getImageDataUrl = original;
+      return async () => { release(); await opening; };
     });
+    await expect(app.page.locator(comparison.status)).toContainText('Loading');
+    await app.page.keyboard.press('Escape');
+    await app.deselectClip('red.png');
+    await app.selectClip('blue.png');
+    const viewer = await app.openComparison();
+    await app.page.keyboard.press('3');
+    await finish.evaluate(fn => fn());
+    await finish.dispose();
+    await expect(viewer).toHaveCount(1);
+    await expect(viewer).toHaveJSProperty('mode', 'difference');
+    await expect(app.page.locator(comparison.imageInfo)).toContainText(/green\.png.*blue\.png/);
+    await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
   });
 
-  test('dragging the diff threshold asks for one diff, for the value it settled on', async ({ app }) => {
-    await openPair(app);
-    await app.setComparisonMode('diff');
-    await expect(app.page.locator(selectors.comparison.similarity)).toBeVisible();
-
-    await app.page.evaluate(() => {
-      const api = (window as any).go.main.App;
-      const original = api.GetImageDiff;
-      const calls: number[] = [];
-      (window as any).__diffCalls = calls;
-      (window as any).__restoreGetImageDiff = () => { api.GetImageDiff = original; };
-      api.GetImageDiff = (a: number, b: number, threshold: number) => {
-        calls.push(threshold);
-        return original(a, b, threshold);
-      };
-      const range = document.getElementById('comparison-range') as HTMLInputElement;
-      for (let v = 41; v <= 60; v++) {
-        range.value = String(v);
-        range.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-    });
-
-    // Requests for earlier ticks would be issued before the settled one, so
-    // once any call has landed, any extra ones already show in the list.
-    await expect.poll(() => app.page.evaluate(() => (window as any).__diffCalls.length)).toBeGreaterThanOrEqual(1);
-    const calls = await app.page.evaluate(() => (window as any).__diffCalls);
-    expect(calls).toEqual([60]);
-    await app.closeComparison();
-  });
-
-  test('re-opening right after closing keeps the new comparison intact', async ({ app }) => {
-    await openPair(app);
+  test('an immediate reopen starts at Fit in Fade with the original order', async ({ app }) => {
+    const viewer = await app.openComparison();
+    await app.page.keyboard.press('s');
+    await app.page.keyboard.press('3');
+    await app.page.keyboard.press('+');
+    await expect.poll(() => viewer.evaluate((el: any) => el.zoom)).toBeGreaterThan(0);
     await app.page.evaluate(() => {
       (window as any).closeComparisonModal();
-      (window as any).openComparisonModal();
+      return (window as any).openComparisonModal();
     });
-    await app.page.waitForSelector(`${selectors.comparison.modal}.active`);
-    // Wait until the old close's delayed cleanup is cancelled or has run
-    // (it clears comparisonCloseTimer itself before blanking the images).
-    // @ts-ignore - modals.js top-level let
-    await expect.poll(() => app.page.evaluate(() => comparisonCloseTimer)).toBeNull();
-    const src = await app.page.locator('#comparison-img-bottom').getAttribute('src');
-    expect(src || '').toMatch(/^data:image/);
-    await app.closeComparison();
+    await expect(viewer).toHaveCount(1);
+    await expect(viewer).toHaveJSProperty('zoom', 0);
+    await expect(viewer).toHaveJSProperty('mode', 'fade');
+    await expect(viewer).toHaveJSProperty('activeIndex', 0);
+    await expect(viewer.getByRole('slider', { name: 'Fade' })).toHaveValue('50');
+    await expect(app.page.locator(comparison.imageInfo)).toContainText(/120×90.*130×90/);
   });
 });

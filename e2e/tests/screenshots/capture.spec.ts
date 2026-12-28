@@ -165,13 +165,15 @@ test('capture documentation screenshots', async ({ app, tempDir }) => {
   await app.closeImageEditor();
 
   // === 7. Image comparison screenshot ===
-  await app.selectClip(imageFiles[0]);
-  await app.selectClip(imageFiles[1]);
-  await app.openComparison();
-  await app.setComparisonMode('slider');
-  await app.setSliderPosition(50);
-  await app.page.waitForTimeout(500);
+  await app.selectClip(imageFiles[3]);
+  await app.selectClip(imageFiles[4]);
+  const comparison = await app.openComparison();
+  await comparison.getByRole('button', { name: 'Wipe', exact: true }).click();
+  await expect(comparison.getByRole('slider', { name: 'Wipe divider' })).toHaveValue('50');
   await app.page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'image-comparison.png') });
+  await comparison.getByRole('button', { name: 'Diff', exact: true }).click();
+  await expect(comparison.locator(selectors.comparison.metrics)).toContainText('changed');
+  await app.page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'image-comparison-diff.png') });
   await app.closeComparison();
   // Clear selection
   await app.page.evaluate(() => {

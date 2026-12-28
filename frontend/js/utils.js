@@ -331,18 +331,25 @@ function trapFocus(container) {
         // focusable without a tabindex, so the previous selector — which relied on
         // `textarea` matching the old text editor — would have dropped the editor
         // out of the trap entirely.
-        const focusable = Array.from(container.querySelectorAll(
-            'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
-        )).filter(el => el.offsetParent !== null || el.offsetWidth > 0);
+        const selector = 'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+        // A web component can opt its open shadow tree into the tab order.
+        // Query on each Tab because mode changes can replace or hide controls.
+        const focusable = Array.from(container.querySelectorAll(selector + ', [data-focus-shadow]'))
+            .flatMap(el => el.hasAttribute('data-focus-shadow') && el.shadowRoot
+                ? Array.from(el.shadowRoot.querySelectorAll(selector + ', summary'))
+                    .filter(child => child.tabIndex >= 0 && !child.matches(':disabled') && !child.closest('[inert]'))
+                : el)
+            .filter(el => el.offsetParent !== null || el.offsetWidth > 0);
         if (focusable.length === 0) return;
 
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
 
-        if (e.shiftKey && document.activeElement === first) {
+        const active = e.composedPath()[0];
+        if (e.shiftKey && active === first) {
             last.focus();
             e.preventDefault();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && active === last) {
             first.focus();
             e.preventDefault();
         }

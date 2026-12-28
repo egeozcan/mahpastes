@@ -1,492 +1,231 @@
-import { test, expect } from '../../fixtures/test-fixtures';
-import {
-  createTempFile,
-  generateTestImage,
-} from '../../helpers/test-data';
+import { test, expect, type AppHelper } from '../../fixtures/test-fixtures';
+import { generateTestImage } from '../../helpers/test-data';
 import { selectors } from '../../helpers/selectors';
-import * as path from 'path';
 
-test.describe('Image Comparison', () => {
-  test.describe('Panning', () => {
-    test('a zoomed-in pair can be panned with the wheel, within limits, and Fit recentres it', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(400, 400, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(400, 400, [0, 255, 0]), 'png'),
-      ]);
-      await app.uploadFiles(files);
-      await app.selectClips(files.map((f) => path.basename(f)));
-      await app.openComparison();
+const { comparison } = selectors;
 
-      const wheel = (opts: any) => app.page.evaluate((o) => {
-        const viewport = document.getElementById('comparison-viewport')!;
-        viewport.dispatchEvent(new WheelEvent('wheel', { ...o, bubbles: true, cancelable: true }));
-        // @ts-ignore - app.js top-level lets
-        return { x: comparePanX, y: comparePanY, zoom: zoomLevel };
-      }, opts);
+async function selectImages(
+  app: AppHelper,
+  a = generateTestImage(200, 150, 'red'),
+  b = generateTestImage(200, 150, 'green'),
+  names = ['original.png', 'revision.png'],
+) {
+  await app.page.locator(selectors.upload.fileInput).setInputFiles(
+    [a, b].map((buffer, i) => ({ name: names[i], mimeType: 'image/png', buffer })),
+  );
+  await app.expectClipCount(2);
+  await app.selectClips(names);
+}
 
-      // Fitted: nothing overflows, so the wheel moves nothing.
-      const fitted = await wheel({ deltaY: 80 });
-      expect(fitted).toMatchObject({ x: 0, y: 0 });
-
-      // Ctrl+wheel zooms; then the wheel pans.
-      for (let i = 0; i < 20; i++) await wheel({ deltaY: -100, ctrlKey: true });
-      const zoomed = await wheel({ deltaY: 0 });
-      expect(zoomed.zoom).toBeGreaterThan(fitted.zoom);
-      const down = await wheel({ deltaY: 60 });
-      expect(down.y).toBe(-60);
-      const side = await wheel({ deltaY: 40, shiftKey: true });
-      expect(side.x).toBe(-40);
-
-      // It stops at the edge instead of leaving the viewport.
-      const far = await wheel({ deltaY: 1000000 });
-      expect(far.y).toBeLessThan(0);
-      expect(Math.abs(far.y)).toBeLessThan(100000);
-      const inView = await app.page.evaluate(() => {
-        const c = document.getElementById('comparison-container')!.getBoundingClientRect();
-        const v = document.getElementById('comparison-viewport')!.getBoundingClientRect();
-        return c.bottom >= v.bottom - 1 && c.top <= v.top + 1;
-      });
-      expect(inView).toBe(true);
-
-      await app.page.locator(selectors.comparison.fitButton).click();
-      expect(await wheel({ deltaY: 0 })).toMatchObject({ x: 0, y: 0 });
-    });
-
-    test('an edge-aligned pair can still be panned to both of its sides', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(300, 300, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(300, 300, [0, 255, 0]), 'png'),
-      ]);
-      await app.uploadFiles(files);
-      await app.selectClips(files.map((f) => path.basename(f)));
-      await app.openComparison();
-
-      // Put the pair against the left edge, as the Align select does, and zoom.
-      const edges = await app.page.evaluate(() => {
-        const viewport = document.getElementById('comparison-viewport')!;
-        viewport.style.justifyContent = 'flex-start';
-        // @ts-ignore - app.js top-level lets and modals.js function
-        zoomLevel = 5; updateComparisonView();
-        const read = () => {
-          const c = document.getElementById('comparison-container')!.getBoundingClientRect();
-          const v = viewport.getBoundingClientRect();
-          return { left: Math.round(c.left - v.left), right: Math.round(v.right - c.right) };
-        };
-        const wheel = (deltaX: number) => viewport.dispatchEvent(new WheelEvent('wheel', { deltaX, bubbles: true, cancelable: true }));
-        wheel(-1000000);
-        const atLeft = read();
-        wheel(1000000);
-        const atRight = read();
-        return { atLeft, atRight };
-      });
-      // Its left edge can be brought to the viewport's left edge, and its
-      // right edge to the right one, with no empty band beyond either.
-      expect(Math.abs(edges.atLeft.left)).toBeLessThanOrEqual(1);
-      expect(Math.abs(edges.atRight.right)).toBeLessThanOrEqual(1);
-    });
+test.describe('Image comparison', () => {
+  test('More opens the selected desktop images in Fade and returns focus on close', async ({ app }) => {
+    await selectImages(app);
+    const viewer = await app.openComparison();
+    const modal = app.page.getByRole('dialog', { name: 'Image Comparison' });
+    await expect(modal).toBeVisible();
+    await expect(app.page.locator(comparison.closeButton)).toBeFocused();
+    await expect(viewer).toHaveJSProperty('mode', 'fade');
+    await expect(viewer).toHaveJSProperty('zoom', 0);
+    await expect(viewer.getByRole('img', { name: 'original.png' })).toHaveAttribute('src', /^data:image\/png/);
+    const slider = viewer.getByRole('slider', { name: 'Fade' });
+    await expect(slider).toHaveValue('50');
+    for (const value of [0, 75, 100]) {
+      await slider.fill(String(value));
+      await expect(viewer).toHaveJSProperty('fade', value);
+    }
+    await app.closeComparison();
+    await expect(viewer).toHaveCount(0);
+    await expect(app.page.locator(comparison.modal)).toHaveAttribute('inert', '');
+    await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
+    expect(await app.getSelectedCount()).toBe(2);
   });
 
-  test.describe('Open and Close', () => {
-    test('should open comparison modal with two selected images', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const isOpen = await app.isComparisonOpen();
-      expect(isOpen).toBe(true);
-    });
-
-    test('should close comparison modal', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.closeComparison();
-
-      const isOpen = await app.isComparisonOpen();
-      expect(isOpen).toBe(false);
-    });
-  });
-
-  test.describe('Comparison Modes', () => {
-    test('should switch to fade mode', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      await app.setComparisonMode('fade');
-
-      // Fade slider should be visible
-      const fadeSlider = app.page.locator(selectors.comparison.rangeSlider);
-      await expect(fadeSlider).toBeVisible();
-    });
-
-    test('should switch to slider mode', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      await app.setComparisonMode('slider');
-
-      // Position slider should be visible
-      const positionSlider = app.page.locator(selectors.comparison.rangeSlider);
-      await expect(positionSlider).toBeVisible();
-    });
-  });
-
-  test.describe('Fade Mode Controls', () => {
-    test('should adjust fade level', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.setComparisonMode('fade');
-
-      await app.setFadeLevel(75);
-
-      const fadeSlider = app.page.locator(selectors.comparison.rangeSlider);
-      await expect(fadeSlider).toHaveValue('75');
-    });
-
-    test('should set fade to 0 (show first image only)', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.setComparisonMode('fade');
-
-      await app.setFadeLevel(0);
-
-      const fadeSlider = app.page.locator(selectors.comparison.rangeSlider);
-      await expect(fadeSlider).toHaveValue('0');
-    });
-
-    test('should set fade to 100 (show second image only)', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.setComparisonMode('fade');
-
-      await app.setFadeLevel(100);
-
-      const fadeSlider = app.page.locator(selectors.comparison.rangeSlider);
-      await expect(fadeSlider).toHaveValue('100');
-    });
-  });
-
-  test.describe('Slider Mode Controls', () => {
-    test('should adjust slider position', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.setComparisonMode('slider');
-
-      await app.setSliderPosition(30);
-
-      const positionSlider = app.page.locator(selectors.comparison.rangeSlider);
-      await expect(positionSlider).toHaveValue('30');
-    });
-  });
-
-  test.describe('Zoom Controls', () => {
-    test('should have zoom in button', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const zoomInBtn = app.page.locator(selectors.comparison.zoomInButton);
-      await expect(zoomInBtn).toBeVisible();
-    });
-
-    test('should have zoom out button', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const zoomOutBtn = app.page.locator(selectors.comparison.zoomOutButton);
-      await expect(zoomOutBtn).toBeVisible();
-    });
-
-    test('should have fit button', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const fitBtn = app.page.locator(selectors.comparison.fitButton);
-      await expect(fitBtn).toBeVisible();
-    });
-  });
-
-  test.describe('Different Image Sizes', () => {
-    test('should compare images of same size', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const isOpen = await app.isComparisonOpen();
-      expect(isOpen).toBe(true);
-    });
-
-    test('should compare images of different sizes', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(300, 150, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const isOpen = await app.isComparisonOpen();
-      expect(isOpen).toBe(true);
-    });
-  });
-
-  test.describe('Diff Mode', () => {
-    test('should switch to diff mode', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.setComparisonMode('diff');
-
-      const isDiffVisible = await app.isComparisonDiffVisible();
-      expect(isDiffVisible).toBe(true);
-    });
-
-    test('should show similarity score in diff mode', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.setComparisonMode('diff');
-
-      // Wait for diff to load (async backend call)
-      await app.page.waitForFunction(
-        (sel) => {
-          const el = document.querySelector(sel);
-          return el && !el.classList.contains('hidden') && el.textContent.includes('similar');
-        },
-        selectors.comparison.similarity,
-        { timeout: 10000 }
-      );
-
-      const similarity = await app.getComparisonSimilarity();
-      expect(similarity).toContain('similar');
-    });
-
-    test('should show threshold label in diff mode', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-      await app.setComparisonMode('diff');
-
-      const label = await app.getComparisonRangeLabel();
-      expect(label).toBe('Threshold');
-    });
-  });
-
-  test.describe('Swap Images', () => {
-    test('should swap images when swap button clicked', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const initialSrc = await app.page.locator('#comparison-img-bottom').getAttribute('src');
-
-      await app.swapComparisonImages();
-
-      const swappedSrc = await app.page.locator('#comparison-img-bottom').getAttribute('src');
-      expect(swappedSrc).not.toBe(initialSrc);
-    });
-  });
-
-  test.describe('Image Info', () => {
-    test('should display image dimensions', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 150, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(300, 250, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      // Wait for image info to appear
-      await app.page.waitForSelector(`${selectors.comparison.imageInfo}:not(.hidden)`, { timeout: 5000 });
-
-      const info = await app.getComparisonImageInfo();
-      expect(info).toContain('200');
-      expect(info).toContain('150');
-      expect(info).toContain('300');
-      expect(info).toContain('250');
-    });
-  });
-
-  test.describe('Keyboard Shortcuts', () => {
-    test('should switch to diff mode with key 3', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      await app.page.keyboard.press('3');
-
-      const isDiffVisible = await app.isComparisonDiffVisible();
-      expect(isDiffVisible).toBe(true);
-    });
-
-    test('should switch modes with keys 1 and 2', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      // Switch to slider
-      await app.page.keyboard.press('2');
-      let label = await app.getComparisonRangeLabel();
-      expect(label).toBe('Position');
-
-      // Switch back to fade
-      await app.page.keyboard.press('1');
-      label = await app.getComparisonRangeLabel();
-      expect(label).toBe('Opacity');
-    });
-
-    test('should swap images with s key', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
-
-      const initialSrc = await app.page.locator('#comparison-img-bottom').getAttribute('src');
-      await app.page.keyboard.press('s');
-      const swappedSrc = await app.page.locator('#comparison-img-bottom').getAttribute('src');
-      expect(swappedSrc).not.toBe(initialSrc);
-    });
-
-    test('should close comparison with Escape', async ({ app }) => {
-      const files = await Promise.all([
-        createTempFile(generateTestImage(200, 200, [255, 0, 0]), 'png'),
-        createTempFile(generateTestImage(200, 200, [0, 255, 0]), 'png'),
-      ]);
-      const filenames = files.map((f) => path.basename(f));
-
-      await app.uploadFiles(files);
-      await app.selectClips(filenames);
-      await app.openComparison();
+  test('right-click Compare offers Wipe by pointer and keyboard', async ({ app }) => {
+    await selectImages(app);
+    const original = await app.getClipByFilename('original.png');
+    await original.focus();
+    await app.clickBulkContextMenuItem('original.png', 'bulk-compare');
+    const viewer = app.page.locator(comparison.viewer);
+    await viewer.getByRole('button', { name: 'Wipe', exact: true }).click();
+    const divider = viewer.getByRole('slider', { name: 'Wipe divider' });
+    await expect(divider).toHaveValue('50');
+    const viewport = viewer.locator(comparison.viewport);
+    const box = (await viewport.boundingBox())!;
+    await viewport.click({ position: { x: box.width * 0.3, y: box.height / 2 } });
+    await expect(viewer).toHaveJSProperty('wipe', 30);
+    const handle = viewer.locator('[part~="wipe-handle"]');
+    await handle.hover();
+    await app.page.mouse.down();
+    try {
+      await app.page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+      await expect(viewer).toHaveJSProperty('wipe', 60);
       await app.page.keyboard.press('Escape');
+    } finally {
+      await app.page.mouse.up();
+    }
+    await expect(viewer).toHaveJSProperty('wipe', 30);
+    await divider.press('ArrowRight');
+    await expect(viewer).toHaveJSProperty('wipe', 32);
+    await divider.press('Home');
+    await expect(viewer).toHaveJSProperty('wipe', 1);
+    await divider.press('End');
+    await expect(viewer).toHaveJSProperty('wipe', 99);
+    await app.page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+    await expect(original).toBeFocused();
+  });
 
-      const isOpen = await app.isComparisonOpen();
-      expect(isOpen).toBe(false);
+  test('Diff measures pixels locally, shows regions, and keeps Gain separate from the result', async ({ app }) => {
+    // Half the reference area is red on black, the rest is black on black.
+    await selectImages(app, generateTestImage(100, 100, 'black'), generateTestImage(50, 100, 'red'));
+    const viewer = await app.openComparison();
+    const calls = await app.page.evaluateHandle(() => {
+      const api = window.go.main.App;
+      const original = api.GetImageDiff;
+      let count = 0;
+      api.GetImageDiff = () => { count++; throw new Error('Unexpected backend diff'); };
+      return { read: () => count, restore: () => { api.GetImageDiff = original; } };
     });
+    try {
+      await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
+      const metrics = viewer.locator(comparison.metrics);
+      await expect(metrics).toHaveText('50% changed');
+      await expect(viewer.locator('[part~="status-bar"]')).toContainText('Dimensions differ');
+      await viewer.getByText('Diff Breakdown', { exact: true }).click();
+      await expect(viewer.getByRole('table').locator('tbody tr')).toHaveCount(9);
+      const gain = viewer.getByRole('slider', { name: 'Gain' });
+      await gain.fill('7');
+      await expect(viewer).toHaveJSProperty('diffGain', 7);
+      await viewer.getByRole('button', { name: 'Invert' }).click();
+      await expect(metrics).toHaveText('50% changed');
+      await viewer.getByRole('button', { name: 'Stretch to match' }).click();
+      await expect(metrics).toHaveText('100% changed');
+      expect(await calls.evaluate(c => c.read())).toBe(0);
+    } finally {
+      await calls.evaluate(c => c.restore());
+      await calls.dispose();
+    }
+  });
+
+  test('equal pixels with different PNG encodings give a zero difference', async ({ app }) => {
+    const encoded = await app.page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 60;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = 'red';
+      ctx.fillRect(0, 0, 60, 60);
+      return canvas.toDataURL().split(',')[1];
+    });
+    await selectImages(app, generateTestImage(60, 60, 'red'), Buffer.from(encoded, 'base64'));
+    const viewer = await app.openComparison();
+    await app.page.keyboard.press('3');
+    await expect(viewer.locator(comparison.metrics)).toHaveText('0% changed');
+  });
+
+  test('black matting does not hide a size mismatch or claim identical files', async ({ app }) => {
+    await selectImages(app, generateTestImage(120, 90, 'black'), generateTestImage(80, 60, 'black'));
+    const viewer = await app.openComparison();
+    await app.page.keyboard.press('3');
+    await expect(viewer.locator(comparison.metrics)).toHaveText('0% changed');
+    await expect(viewer.locator('[part~="status-bar"]')).toContainText('Dimensions differ');
+    const info = app.page.locator(comparison.imageInfo);
+    await expect(info).toContainText(/120×90.*80×60/);
+    await viewer.getByRole('button', { name: 'Swap Base and Compare' }).click();
+    await expect(info).toContainText(/revision\.png.*80×60.*original\.png.*120×90/);
+    await expect(viewer).toHaveJSProperty('activeIndex', 1);
+  });
+
+  test('zoom, drag and keyboard pan move both images, Fit recenters them', async ({ app }) => {
+    await selectImages(app, generateTestImage(640, 480, 'red'), generateTestImage(640, 480, 'green'));
+    const viewer = await app.openComparison();
+    const viewport = viewer.locator(comparison.viewport);
+    const images = viewport.getByRole('img');
+    await expect(images).toHaveCount(2);
+    const origin = (await images.first().boundingBox())!;
+    await viewer.getByRole('button', { name: 'Zoom in', exact: true }).click();
+    await expect.poll(() => images.first().evaluate(img => img.getBoundingClientRect().width)).toBeGreaterThan(origin.width);
+    await viewer.getByRole('button', { name: 'Zoom out', exact: true }).click();
+    await viewport.hover();
+    await app.page.keyboard.down('Control');
+    await app.page.mouse.wheel(0, -600);
+    await app.page.keyboard.up('Control');
+    await expect.poll(() => images.first().evaluate(img => img.getBoundingClientRect().width)).toBeGreaterThan(1500);
+    const start = (await images.first().boundingBox())!;
+    const stage = (await viewport.boundingBox())!;
+    await app.page.mouse.move(stage.x + 450, stage.y + 250);
+    await app.page.mouse.down();
+    await app.page.mouse.move(stage.x + 380, stage.y + 190, { steps: 4 });
+    await app.page.mouse.up();
+    const moved = (await images.first().boundingBox())!;
+    expect(moved.x).toBeLessThan(start.x);
+    expect(moved.y).toBeLessThan(start.y);
+    expect(await images.last().boundingBox()).toEqual(moved);
+    await viewport.press('ArrowRight');
+    await expect.poll(() => images.first().evaluate(img => img.getBoundingClientRect().left)).toBeLessThan(moved.x);
+    await expect(viewer).toHaveJSProperty('fade', 50);
+    const inspector = viewer.getByRole('button', { name: 'Transform & Align' });
+    await inspector.click();
+    await viewer.getByRole('button', { name: 'Align top left' }).click();
+    const left = (await images.first().boundingBox())!.x;
+    await viewer.getByRole('button', { name: 'Pan left' }).click();
+    await expect.poll(() => images.first().evaluate(img => img.getBoundingClientRect().left)).toBeGreaterThan(left);
+    await viewer.getByRole('button', { name: 'Pan right' }).click();
+    await expect.poll(() => images.first().evaluate(img => img.getBoundingClientRect().left)).toBeCloseTo(left, 0);
+    await inspector.click();
+    await app.page.keyboard.press('0');
+    await expect(viewer).toHaveJSProperty('zoom', 0);
+    await expect.poll(() => images.first().boundingBox()).toEqual(origin);
+  });
+
+  test('Side-by-Side, Toggle and Onion share a pair and its alignment', async ({ app }) => {
+    await selectImages(app);
+    const viewer = await app.openComparison();
+    await viewer.getByRole('button', { name: 'Side-by-Side' }).click();
+    await expect(viewer.locator('[part~="pane"]:visible')).toHaveCount(2);
+    const cursor = viewer.getByRole('button', { name: 'Crosshair Cursor' });
+    await cursor.click();
+    await expect(cursor).toHaveAttribute('aria-pressed', 'true');
+    await app.page.keyboard.press('Escape');
+    await expect(cursor).toHaveAttribute('aria-pressed', 'false');
+    await viewer.getByRole('button', { name: 'Toggle', exact: true }).click();
+    await viewer.locator(comparison.viewport).press('Space');
+    await expect(viewer).toHaveJSProperty('activeIndex', 1);
+    await expect(app.page.locator(comparison.imageInfo)).toContainText(/original.*revision/);
+    await viewer.getByRole('button', { name: 'Onion', exact: true }).click();
+    await viewer.getByRole('slider', { name: 'Opacity' }).fill('80');
+    await expect(viewer).toHaveJSProperty('onionOpacity', 80);
+    await viewer.getByRole('button', { name: 'Transform & Align' }).click();
+    await viewer.getByRole('button', { name: 'Align top left' }).click();
+    await expect(viewer).toHaveJSProperty('anchor', 'top-left');
+    await viewer.getByRole('button', { name: 'Fade', exact: true }).click();
+    await expect(viewer).toHaveJSProperty('anchor', 'top-left');
+  });
+
+  test('long names stay distinct and alignment stays reachable in a narrow window', async ({ app }) => {
+    const names = ['draft', 'final'].map(version => `transit-network-${version}-north-quarter-detail.png`);
+    await selectImages(app, undefined, undefined, names);
+    const viewer = await app.openComparison();
+    const original = app.page.viewportSize()!;
+    try {
+      await app.page.setViewportSize({ width: 360, height: 640 });
+      await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
+      await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
+      const info = app.page.locator(comparison.imageInfo);
+      for (const [index, name] of names.entries()) {
+        await expect(info.getByTitle(name)).toHaveText(`${index + 1} · ${name}`);
+      }
+      const roles = viewer.locator('[part~="flip-readout"]');
+      await expect(roles).toContainText(/Base: 1 · .*Compare: 2 · /);
+      await viewer.getByRole('button', { name: 'Transform & Align' }).click();
+      await viewer.getByRole('button', { name: 'Align top left' }).click();
+      await expect(viewer).toHaveJSProperty('anchor', 'top-left');
+      expect(await viewer.evaluate(el => el.parentElement!.scrollWidth)).toBeLessThanOrEqual(360);
+      expect(await app.page.locator(comparison.modal).evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(360);
+      expect((await viewer.locator(comparison.viewport).boundingBox())!.height).toBeGreaterThan(200);
+      await expect(app.page.locator(comparison.closeButton)).toBeInViewport();
+      await app.closeComparison();
+    } finally {
+      await app.page.setViewportSize(original);
+    }
   });
 });

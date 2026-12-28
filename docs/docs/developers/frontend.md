@@ -16,7 +16,10 @@ frontend/
 ├── src/
 │   └── main.css         Tailwind input
 ├── dist/
-│   └── output.css       Compiled Tailwind
+│   ├── output.css       Compiled Tailwind
+│   ├── image-compare.bundle.js  Image comparison web component
+│   ├── text-editor.bundle.js    Text editor
+│   └── text-validator.worker.js  Text validation worker
 ├── css/
 │   ├── main.css         Global styles, scrollbars, form styling
 │   └── modals.css       Modal-specific styles (lightbox, editor, comparison)
@@ -171,7 +174,11 @@ The controller uses stable clip IDs, generation-guarded image loading, actual-sc
 
 Backdrop clicks close the viewer when the `shouldCloseOnBackdrop` dependency allows it (backed by the `lightbox_close_on_backdrop` setting). Only the viewport and the pan layer count as backdrop — the pan layer is laid out at the image's natural size, so for a zoomed image its box can span the whole viewport. A `suppressBackdropClick` flag, set on `pointerdown`/`touchstart` and by drags past a slop threshold, keeps non-primary buttons, menu-dismissing clicks, and pans that end over the backdrop from closing it. `contextmenu` inside the viewport opens the clip actions menu at the pointer via the `openContextMenu` dependency.
 
-`modals.js` retains image comparison and other modal behavior.
+### modals.js — Image Comparison
+
+`openComparisonModal()` snapshots the two selected clips and loads the embedded `y11n-image-compare` bundle on first use. The slotted images use `getImageDataUrl()` for both desktop data URLs and authenticated server previews. A new component owns each comparison. Closing it detaches the viewer and invalidates pending loads.
+
+The component renders and measures differences locally. The Go and REST diff APIs still support programmatic threshold-based comparisons. The app keeps the existing `compare-*` shortcut IDs, including `compare-mode-slider` for Wipe, so saved bindings continue to work.
 
 ### watch.js — Watch Folders
 
@@ -403,7 +410,7 @@ Modals in `css/modals.css`:
 
 ### Development
 
-`wails dev` handles everything automatically -- it runs `npm install` and starts the Tailwind CSS watcher via `wails.json` configuration (`frontend:install` and `frontend:dev:watcher`):
+`wails dev` runs `npm ci` when needed and starts the Tailwind CSS watcher configured in `wails.json`.
 
 ```bash
 # From the project root -- this is all you need
@@ -414,13 +421,13 @@ If you need to run the frontend build steps manually (e.g., to debug a Tailwind 
 
 ```bash
 cd frontend
-npm install              # Install Tailwind
+npm ci                   # Install frontend build dependencies
 npm run dev              # Watch CSS changes
 ```
 
 ### Production
 
-`wails build` runs `npm install` and `npm run build` automatically before bundling:
+`wails build` installs missing dependencies with `npm ci` and runs `npm run build` before bundling.
 
 ```bash
 # From the project root
@@ -431,7 +438,8 @@ To run the frontend build step in isolation:
 
 ```bash
 cd frontend
-npm run build           # Build and minify Tailwind CSS
+npm run build           # Generate the CSS, JavaScript bundles and validation worker
+npm run check:image-compare-bundle  # Verify the committed viewer against the pinned source
 ```
 
 ## Best Practices

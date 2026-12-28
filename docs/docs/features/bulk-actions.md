@@ -79,13 +79,9 @@ Tag tree exclusivity is enforced per clip -- adding a tag from one tree automati
 
 ### Compare
 
-Compare two images side by side:
+Select exactly **two image clips**, then choose **More → Compare** in the action bar or right-click either selected clip and choose **Compare**. The first image you select becomes the base. Use **Swap** to reverse the pair.
 
-1. Select exactly **two** image clips
-2. The **Compare** button appears in the action bar
-3. Click to open the comparison modal
-
-This button only appears when exactly two clips with `image/*` content types are selected.
+[Image Comparison](./image-comparison.md) opens in Fade. Choose **Diff** to see where pixels changed.
 
 ### Archive
 

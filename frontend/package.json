@@ -3,10 +3,12 @@
   "version": "1.0.0",
   "description": "Frontend for mahpastes clipboard manager",
   "scripts": {
-    "build": "npm run build:css && npm run build:text-editor",
+    "build": "npm run build:css && npm run build:text-editor && npm run build:image-compare",
     "build:css": "tailwindcss -i ./src/main.css -o ./dist/output.css --minify",
     "build:text-editor": "node scripts/build-text-editor.mjs",
     "check:text-editor-bundle": "node scripts/check-text-editor-bundle.mjs",
+    "build:image-compare": "node scripts/build-image-compare.mjs",
+    "check:image-compare-bundle": "node scripts/build-image-compare.mjs --check",
     "dev": "tailwindcss -i ./src/main.css -o ./dist/output.css --watch"
   },
   "devDependencies": {
@@ -28,6 +30,7 @@
     "saxes": "6.0.0",
     "smol-toml": "1.7.1",
     "tailwindcss": "^3.4.0",
+    "y11n-image-compare": "0.4.1",
     "yaml": "2.9.0"
   }
 }

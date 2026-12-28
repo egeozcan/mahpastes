@@ -2132,6 +2132,7 @@ function updateBulkToolbar() {
                 itemSelector: 'button:not(.hidden):not([style*="display: none"])',
                 orientation: 'horizontal',
                 wrap: false,
+                onActivate: (button) => button.click(),
             });
         } else {
             bulkToolbarRover.update();

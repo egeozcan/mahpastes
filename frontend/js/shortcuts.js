@@ -345,8 +345,9 @@ const ShortcutManager = (() => {
         // Input guard: suppress shortcuts when interacting with form fields. Escape
         // normally closes the active modal, except for editor controls that use it
         // locally to dismiss an inline mode without closing the whole editor.
-        const tag = e.target.tagName;
-        const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable;
+        const target = e.composedPath()[0];
+        const tag = target.tagName;
+        const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
         const handlesEscapeLocally = e.target.matches?.('#editor-filename, #text-editor-find, #text-editor-replace, #canvas-text-input');
         if (isEditable && (e.key !== 'Escape' || handlesEscapeLocally) && !firesInInputs(e)) return;
         const typingTarget = isEditable && e.key !== 'Escape';
@@ -763,7 +764,14 @@ const ShortcutManager = (() => {
     // --- Init ---
 
     async function init() {
-        document.addEventListener('keydown', handleKeydown, true);
+        // The comparison viewer needs first refusal on its own keys, including
+        // pan arrows and Escape to leave the crosshair or cancel a drag.
+        document.addEventListener('keydown', e => {
+            if (e.target.localName !== 'y11n-image-compare') handleKeydown(e);
+        }, true);
+        document.addEventListener('keydown', e => {
+            if (e.target.localName === 'y11n-image-compare' && !e.defaultPrevented) handleKeydown(e);
+        });
         await loadUserOverrides();
         if (migrateRenamedOverrides()) {
             rebuildBindings();

@@ -511,6 +511,12 @@ test.describe('Committed bundle integrity', () => {
     expect(result.stdout).toMatch(/ok {2}combined \d+ bytes \/ 1500000-byte budget/);
   });
 
+  test('the committed comparison viewer byte-matches a fresh build', async () => {
+    const result = await runNpm(['run', 'check:image-compare-bundle']);
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain('frontend/dist/image-compare.bundle.js');
+  });
+
   test('the check detects a hand-edited artifact', async () => {
     // Verified against a throwaway copy rather than the committed files: this
     // suite runs alongside live `wails dev` instances watching the source tree.
@@ -562,8 +568,10 @@ test.describe('Committed bundle integrity', () => {
     // Tailwind only. Nothing regenerated the bundles, so stale committed
     // artifacts shipped and passed every test.
     const pkg = JSON.parse(await readFile(path.join(repoRoot, 'frontend/package.json'), 'utf8'));
-    expect(pkg.scripts.build).toBe('npm run build:css && npm run build:text-editor');
+    expect(pkg.scripts.build).toBe('npm run build:css && npm run build:text-editor && npm run build:image-compare');
     expect(pkg.scripts['build:text-editor']).toBeTruthy();
+    expect(pkg.scripts['build:image-compare']).toBeTruthy();
+    expect(pkg.devDependencies['y11n-image-compare']).toMatch(/^\d+\.\d+\.\d+$/);
     // Exact, non-range: reproducible output requires a pinned bundler.
     expect(pkg.devDependencies.esbuild).toMatch(/^\d+\.\d+\.\d+$/);
 

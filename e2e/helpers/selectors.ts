@@ -246,22 +246,12 @@ export const selectors = {
   // Image comparison
   comparison: {
     modal: '#comparison-modal',
-    modeFade: '#mode-fade',
-    modeSlider: '#mode-slider',
-    modeDiff: '#mode-diff',
-    rangeSlider: '#comparison-range',
-    rangeLabel: '#comparison-range-label',
-    zoomInButton: '#zoom-in',
-    zoomOutButton: '#zoom-out',
-    fitButton: '#zoom-fit',
+    viewer: '#comparison-workspace y11n-image-compare',
     closeButton: '#comparison-close',
-    swapButton: '#comparison-swap',
-    similarity: '#comparison-similarity',
     imageInfo: '#comparison-image-info',
-    diffImage: '#comparison-img-diff',
-    labelA: '#comparison-label-a',
-    labelB: '#comparison-label-b',
-    stretchButton: '#toggle-stretch',
+    status: '#comparison-status',
+    metrics: '[part~="diff-metrics"]',
+    viewport: '[part~="viewport"]',
   },
 
   // Watch folders view

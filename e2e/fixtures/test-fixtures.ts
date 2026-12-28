@@ -944,15 +944,9 @@ export class AppHelper {
       if (window.LightboxController) window.LightboxController.close();
       else document.querySelector('#lightbox')?.classList.remove('active');
       document.querySelector('#editor-modal')?.classList.remove('active');
-      // Through its own close so the focus trap and resize observer go too.
-      const closeComparison = (window as any).closeComparisonModal;
+      // Disconnect the viewer and release the comparison focus trap.
       if (document.querySelector('#comparison-modal.active')) {
-        if (typeof closeComparison === 'function') {
-          // Its focus restore runs 300ms later, inside the next test; drop the opener.
-          // @ts-ignore - app.js top-level let
-          lastFocusedElementBeforeComparison = null;
-          closeComparison();
-        } else document.querySelector('#comparison-modal')?.classList.remove('active');
+        (window as any).closeComparisonModal();
       }
 
       // Watch view uses .hidden class
@@ -1525,63 +1519,16 @@ export class AppHelper {
 
   // ==================== Image Comparison ====================
 
-  async openComparison(): Promise<void> {
+  async openComparison(): Promise<Locator> {
     await this.bulkCompare();
-    await this.page.waitForSelector(`${selectors.comparison.modal}.active`);
+    const viewer = this.page.locator(selectors.comparison.viewer);
+    await expect(viewer).toBeVisible();
+    return viewer;
   }
 
   async closeComparison(): Promise<void> {
-    await this.page.evaluate((selector) => {
-      const btn = document.querySelector(selector);
-      if (btn) (btn as HTMLElement).click();
-    }, selectors.comparison.closeButton);
-    await this.page.waitForSelector(`${selectors.comparison.modal}:not(.active)`);
-  }
-
-  async setComparisonMode(mode: 'fade' | 'slider' | 'diff'): Promise<void> {
-    if (mode === 'fade') {
-      await this.page.locator(selectors.comparison.modeFade).click();
-    } else if (mode === 'slider') {
-      await this.page.locator(selectors.comparison.modeSlider).click();
-    } else {
-      await this.page.locator(selectors.comparison.modeDiff).click();
-    }
-  }
-
-  async setFadeLevel(level: number): Promise<void> {
-    await this.page.locator(selectors.comparison.rangeSlider).fill(String(level));
-  }
-
-  async setSliderPosition(position: number): Promise<void> {
-    await this.page.locator(selectors.comparison.rangeSlider).fill(String(position));
-  }
-
-  isComparisonOpen(): Promise<boolean> {
-    return this.page.evaluate((selector) => {
-      const el = document.querySelector(selector);
-      return el ? el.classList.contains('active') : false;
-    }, selectors.comparison.modal);
-  }
-
-  async swapComparisonImages(): Promise<void> {
-    await this.page.locator(selectors.comparison.swapButton).click();
-  }
-
-  async getComparisonSimilarity(): Promise<string> {
-    return await this.page.locator(selectors.comparison.similarity).textContent() ?? '';
-  }
-
-  async getComparisonImageInfo(): Promise<string> {
-    return await this.page.locator(selectors.comparison.imageInfo).textContent() ?? '';
-  }
-
-  async isComparisonDiffVisible(): Promise<boolean> {
-    const img = this.page.locator(selectors.comparison.diffImage);
-    return !(await img.evaluate(el => el.classList.contains('hidden')));
-  }
-
-  async getComparisonRangeLabel(): Promise<string> {
-    return await this.page.locator(selectors.comparison.rangeLabel).textContent() ?? '';
+    await this.page.locator(selectors.comparison.closeButton).click();
+    await expect(this.page.locator(selectors.comparison.modal)).not.toHaveClass(/active/);
   }
 
   // ==================== Watch Folders ====================
