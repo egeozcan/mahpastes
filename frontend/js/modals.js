@@ -428,15 +428,25 @@ async function comparisonImageSource(id) {
     return (await fetch(url)).blob();
 }
 
+// A late animation check can replace a scaled frame with the full image.
+// y11n doesn't publish another result if the percentage and details match.
+const comparisonFrameObserver = new MutationObserver(updateComparisonNotice);
+
 function updateComparisonNotice() {
+    comparisonFrameObserver.disconnect();
     const viewer = comparisonSession?.viewer;
     const result = viewer?.diffSummary;
     // In y11n 0.4.1, sampled only describes the measurement grid. The
     // displayed still-frame canvas records any earlier reduction separately.
-    const reduced = viewer?.mode === 'difference' && result?.status === 'ready' && !result.sampled
-        && Array.from(viewer.shadowRoot.querySelectorAll('canvas[role="img"]:not([hidden])'))
-            .some(frame => frame.width < Number(frame.dataset.naturalWidth)
-                || frame.height < Number(frame.dataset.naturalHeight));
+    let reduced = false;
+    if (viewer?.mode === 'difference' && result?.status === 'ready' && !result.sampled) {
+        for (const frame of viewer.shadowRoot.querySelectorAll('canvas[role="img"]:not([hidden])')) {
+            if (frame.width < Number(frame.dataset.naturalWidth) || frame.height < Number(frame.dataset.naturalHeight)) {
+                reduced = true;
+                comparisonFrameObserver.observe(frame, { attributeFilter: ['hidden'] });
+            }
+        }
+    }
     comparisonNotice.textContent = reduced
         ? 'Diff uses a scaled-down frozen frame. Fine details may be missed.'
         : '';
@@ -561,6 +571,7 @@ async function openComparisonModal(opener) {
 function closeComparisonModal() {
     comparisonModal.classList.remove('active');
     comparisonModal.setAttribute('inert', '');
+    comparisonFrameObserver.disconnect();
     comparisonSession?.viewer?.remove();
     for (const url of comparisonSession?.objectURLs || []) URL.revokeObjectURL(url);
     comparisonSession = null;

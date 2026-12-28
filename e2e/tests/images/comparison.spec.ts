@@ -235,6 +235,29 @@ test.describe('Image comparison', () => {
     await expect(viewer).toHaveJSProperty('anchor', 'top-left');
   });
 
+  test('a long filename leaves room for a short one and both sets of dimensions after Swap', async ({ app }) => {
+    const names = ['city-map-' + 'transport_revision_'.repeat(11) + '.png', 'b.png'];
+    await selectImages(app, undefined, undefined, names);
+    await app.openComparison();
+    const info = app.page.locator(comparison.imageInfo);
+    const original = app.page.viewportSize()!;
+    try {
+      await app.page.setViewportSize({ width: 1024, height: 700 });
+      await expect(info).toContainText(/200×150.*200×150/);
+      for (const name of names) {
+        await expect(info.locator('span').first()).toHaveText(name);
+        expect(await info.getByTitle('b.png').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+        expect(await info.locator('div').evaluateAll(entries =>
+          entries.every(entry => entry.scrollWidth <= entry.clientWidth),
+        )).toBe(true);
+        await app.page.keyboard.press('s');
+      }
+      await app.closeComparison();
+    } finally {
+      await app.page.setViewportSize(original);
+    }
+  });
+
   test('long names stay distinct and alignment stays reachable in a narrow window', async ({ app }) => {
     const names = ['draft', 'final'].map(version => `transit-network-${version}-north-quarter-detail.png`);
     await selectImages(app, undefined, undefined, names);

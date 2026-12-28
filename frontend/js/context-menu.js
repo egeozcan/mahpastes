@@ -430,6 +430,12 @@ const ContextMenu = (() => {
 
     function setupKeyboard(menu) {
         menu.addEventListener('keydown', (e) => {
+            // Opening a menu moves focus to its first item. Don't let a held
+            // activation key immediately run that item or a submenu action.
+            if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                return;
+            }
             // If a submenu is open, handle its keyboard first
             if (activeSubmenu && activeSubmenu.contains(document.activeElement)) {
                 handleSubmenuKeyboard(e);

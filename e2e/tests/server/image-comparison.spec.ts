@@ -261,15 +261,29 @@ test('a wide frozen preview qualifies a zero result even below the sampling budg
   }
 });
 
-test('a reduced frozen frame qualifies a nonzero percentage too', async ({ page }) => {
+test('the frozen frame warning clears after a static image check even when the percentage stays the same', async ({ page }) => {
   const server = await spawnServer();
   try {
     await selectPair(page, server, [generateTestImage(4096, 128, 'red'), generateTestImage(4096, 128, 'blue')]);
-    await forceFrozenPreview(page);
-    await compare(page);
-    await page.keyboard.press('3');
-    await expect(page.locator(comparison.viewer).locator(comparison.metrics)).toHaveText('100% changed');
-    await expect(page.locator(comparison.notice)).toContainText('scaled-down frozen frame');
+    let release!: () => void;
+    const inspecting = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/clips/*/data?preview=1', async route => {
+      if (route.request().resourceType() === 'fetch') await inspecting;
+      await route.continue();
+    });
+    const viewer = page.locator(comparison.viewer);
+    const notice = page.locator(comparison.notice);
+    try {
+      await compare(page);
+      await page.keyboard.press('3');
+      await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
+      await expect(notice).toContainText('scaled-down frozen frame');
+    } finally {
+      release();
+    }
+    await expect(viewer.getByRole('button', { name: 'Animation Frozen' })).toBeHidden();
+    await expect(notice).toBeEmpty();
+    await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
   } finally {
     await server.stop();
   }

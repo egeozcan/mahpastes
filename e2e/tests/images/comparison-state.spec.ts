@@ -71,6 +71,20 @@ test.describe('Comparison state', () => {
     expect(await app.getSelectedCount()).toBe(0);
   });
 
+  test('holding the key that opens More keeps Compare focused until a new press', async ({ app }) => {
+    const keys = app.page.keyboard;
+    const more = app.page.locator(selectors.bulk.moreButton);
+    await more.focus();
+    for (const key of ['Enter', 'Space']) {
+      await keys.down(key);
+      await keys.down(key);
+      await keys.up(key);
+      await expect(app.page.getByRole('menuitem', { name: 'Compare', exact: true })).toBeFocused();
+      await keys.press('Escape');
+      await expect(more).toBeFocused();
+    }
+  });
+
   test('holding Enter on Compare or Close cannot immediately undo the action', async ({ app }) => {
     const keys = app.page.keyboard;
     const more = app.page.locator(selectors.bulk.moreButton);
