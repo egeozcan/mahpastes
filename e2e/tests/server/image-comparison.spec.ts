@@ -122,6 +122,9 @@ test('a failed viewer download or image request is recoverable on the same page'
 test('SVGs use their own dimensions even when WebKit lays out a loading pair', async ({ page }) => {
   const server = await spawnServer();
   try {
+    // At this width, showing the result wraps the controls onto another
+    // line, changing the display resolution used to measure the SVGs.
+    await page.setViewportSize({ width: 1280, height: 800 });
     const images = [75, 75.5].map(radius => Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320">
         <rect width="100%" height="100%" fill="white"/>
@@ -134,7 +137,22 @@ test('SVGs use their own dimensions even when WebKit lays out a loading pair', a
     await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
     // Both have the same size. Only a narrow ring should differ.
     await expect(viewer.locator(comparison.statusBar)).toContainText('2 images · 600×320');
-    await expect(viewer.locator(comparison.metrics)).toHaveText(/^0\.\d+% changed$/);
+    const metrics = viewer.locator(comparison.metrics);
+    await expect(metrics).toHaveText(/^0\.\d+% changed$/);
+    // A single text assertion also passes while the badge is blinking.
+    // The result should settle and stay visible through successive paints.
+    await expect.poll(() => metrics.evaluate(async el => {
+      for (let frame = 0; frame < 12; frame++) {
+        await new Promise(requestAnimationFrame);
+        if (!el.getClientRects().length) return false;
+      }
+      return true;
+    })).toBe(true);
+    const details = viewer.getByText('Diff Breakdown', { exact: true });
+    await details.click();
+    await expect(viewer.getByRole('table')).toBeVisible();
+    await details.click();
+    await expect(metrics).toBeVisible();
   } finally {
     await server.stop();
   }

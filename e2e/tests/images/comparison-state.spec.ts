@@ -62,9 +62,13 @@ test.describe('Comparison state', () => {
     await offset.press('Enter');
     await expect(offset).toHaveValue('32');
     await expect(viewer).toHaveJSProperty('mode', 'fade');
-    await keys.press('Escape');
+    await keys.down('Escape');
+    await keys.down('Escape');
+    await keys.up('Escape');
     await expect(app.page.locator(selectors.bulk.moreButton)).toBeFocused();
     expect(await app.getSelectedCount()).toBe(2);
+    await keys.press('Escape');
+    expect(await app.getSelectedCount()).toBe(0);
   });
 
   test('pasting into alignment fields never sends clipboard contents to the gallery', async ({ app }) => {
@@ -164,7 +168,7 @@ test.describe('Comparison state', () => {
     await expect(viewer).toHaveCount(0);
   });
 
-  test('a saved Diff shortcut replaces the default, even with the viewport focused', async ({ app }) => {
+  test('custom Diff and Close shortcuts work from the viewport without reaching the gallery', async ({ app }) => {
     const viewer = await app.openComparison();
     const manager = await app.page.evaluateHandle(() => {
       // @ts-ignore - classic script global
@@ -184,8 +188,22 @@ test.describe('Comparison state', () => {
       await stage.press('2');
       await expect(viewer).toHaveJSProperty('mode', 'wipe');
       await expect(viewer).toHaveJSProperty('activeIndex', 0);
+      // The gallery also uses this key for Select All. Holding a rebound
+      // Close key must not hand the repeat to the newly focused toolbar.
+      await manager.evaluate(m => m.setOverride('compare-close', 'mod+a'));
+      const keys = app.page.keyboard;
+      await keys.down('ControlOrMeta');
+      await keys.down('a');
+      await keys.down('a');
+      await keys.up('a');
+      await keys.up('ControlOrMeta');
+      await expect(viewer).toHaveCount(0);
+      expect(await app.getSelectedCount()).toBe(2);
     } finally {
-      await manager.evaluate(m => m.setOverride('compare-mode-diff', '3'));
+      await manager.evaluate(m => {
+        m.setOverride('compare-mode-diff', '3');
+        m.setOverride('compare-close', 'Escape');
+      });
       await manager.dispose();
     }
   });

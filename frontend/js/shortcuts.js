@@ -336,8 +336,20 @@ const ShortcutManager = (() => {
         return false;
     }
 
+    let comparisonCloseKey = null;
+
     function handleKeydown(e) {
         if (!initialized) return;
+
+        // After Compare restores focus, a held Close key would otherwise
+        // repeat into the gallery (by default, Escape clears the selection).
+        const key = e.code || e.key;
+        if (!e.repeat) comparisonCloseKey = null;
+        else if (key === comparisonCloseKey) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+        }
 
         // Don't intercept keys when a context menu is open — it has its own keyboard handler
         if (typeof ContextMenu !== 'undefined' && ContextMenu.isOpen()) return;
@@ -433,6 +445,7 @@ const ShortcutManager = (() => {
             // did not ask for it never runs from a field.
             if (typingTarget && !action.firesInInputs) continue;
 
+            if (actionId === 'compare-close') comparisonCloseKey = key;
             e.preventDefault();
             e.stopPropagation();
             action.callback(e);

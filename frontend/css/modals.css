@@ -665,6 +665,10 @@ input[type="range"].lightbox-range::-moz-range-thumb {
     display: none;
 }
 
+#comparison-workspace y11n-image-compare[data-has-svg][mode="difference"]::part(controls) {
+    min-height: var(--comparison-controls-height, 0);
+}
+
 #comparison-workspace y11n-image-compare::part(workspace) {
     flex: 1 0 auto;
 }

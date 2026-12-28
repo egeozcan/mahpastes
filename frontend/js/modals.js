@@ -442,11 +442,30 @@ function updateComparisonNotice() {
         : '';
 }
 
+// y11n measures SVGs at their displayed scale. When the result wraps to a
+// new line, Fit changes and y11n hides the result to measure again. Reserve
+// that space while it is hidden or the two layouts alternate indefinitely.
+function stabilizeSvgComparison(viewer) {
+    const controls = viewer.shadowRoot.querySelector('[part~="controls"]');
+    const details = viewer.shadowRoot.querySelector('[part~="diff-details"]');
+    let height = 0;
+    new MutationObserver(() => {
+        if (viewer.mode !== 'difference') return;
+        if (details.hidden) {
+            viewer.style.setProperty('--comparison-controls-height', height + 'px');
+        } else {
+            viewer.style.removeProperty('--comparison-controls-height');
+            height = controls.getBoundingClientRect().height;
+        }
+    }).observe(details, { attributeFilter: ['hidden', 'open'] });
+}
+
 function populateComparison(viewer, clips, urls) {
     viewer.addEventListener('y11n-diff-change', updateComparisonNotice);
     viewer.addEventListener('y11n-mode-change', updateComparisonNotice);
     if (clips.some(clip => clip.content_type.toLowerCase().startsWith('image/svg+xml'))) {
         viewer.setAttribute('data-has-svg', '');
+        stabilizeSvgComparison(viewer);
         // The SVG workspace is hidden while loading, including the viewport
         // where the component normally parks focus during a retry.
         viewer.addEventListener('y11n-retry', () => {
