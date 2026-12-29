@@ -222,34 +222,6 @@ window.LightboxController = window.createLightboxController({
     reportError: (error, clip) => console.error(`Failed to load ${clip.filename || 'media'}:`, error),
 });
 
-// Comparison Modal Elements
-const comparisonModal = document.getElementById('comparison-modal');
-const comparisonClose = document.getElementById('comparison-close');
-const comparisonViewport = document.getElementById('comparison-viewport');
-const comparisonContainer = document.getElementById('comparison-container');
-const comparisonImgBottom = document.getElementById('comparison-img-bottom');
-const comparisonImgTop = document.getElementById('comparison-img-top');
-const comparisonImgTopWrapper = document.getElementById('comparison-img-top-wrapper');
-const comparisonSliderLine = document.getElementById('comparison-slider-line');
-const comparisonRange = document.getElementById('comparison-range');
-const comparisonRangeLabel = document.getElementById('comparison-range-label');
-const modeFadeBtn = document.getElementById('mode-fade');
-const modeSliderBtn = document.getElementById('mode-slider');
-const alignHSelect = document.getElementById('align-h');
-const alignVSelect = document.getElementById('align-v');
-const toggleStretchBtn = document.getElementById('toggle-stretch');
-const zoomInBtn = document.getElementById('zoom-in');
-const zoomOutBtn = document.getElementById('zoom-out');
-const zoomLevelEl = document.getElementById('zoom-level');
-const zoomFitBtn = document.getElementById('zoom-fit');
-const modeDiffBtn = document.getElementById('mode-diff');
-const comparisonImgDiff = document.getElementById('comparison-img-diff');
-const comparisonSwapBtn = document.getElementById('comparison-swap');
-const comparisonSimilarity = document.getElementById('comparison-similarity');
-const comparisonImageInfo = document.getElementById('comparison-image-info');
-const comparisonLabelA = document.getElementById('comparison-label-a');
-const comparisonLabelB = document.getElementById('comparison-label-b');
-
 const uploadExpirySelect = document.getElementById('expiry-select');
 const clipCountEl = document.getElementById('clip-count');
 
@@ -315,17 +287,6 @@ function leaveArchiveForUpload() {
     return true;
 }
 let selectedIds = new Set();
-
-let comparisonMode = 'fade';
-let zoomLevel = 1;
-// Comparison view pan, in screen pixels (a zoomed-in pair showed only its
-// centre, with no way to look anywhere else).
-let comparePanX = 0;
-let comparePanY = 0;
-let isStretched = false;
-let lastFocusedElementBeforeComparison = null;
-let comparisonClipIds = []; // [idA, idB] - track which clips are being compared
-let diffCache = new Map(); // Map<threshold, {dataUrl, similarity}> - cache diff results
 
 // Tag state
 let allTags = [];
@@ -624,8 +585,9 @@ fileInput.addEventListener('change', e => {
 
 // Paste
 document.addEventListener('paste', e => {
-    // Don't capture paste events when user is typing in an input field
-    const target = e.target;
+    // At document level, a comparison input's event targets the viewer host.
+    // Use the original field so pasting a coordinate never imports a clip.
+    const target = e.composedPath()[0];
     if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable) {
         return; // Let native paste work in form fields
     }
@@ -738,38 +700,6 @@ async function bulkCancelExpiry() {
     if (selectedIds.size === 0) return;
     await bulkCancelExpiration(Array.from(selectedIds));
 }
-
-// Comparison Listeners
-comparisonClose.addEventListener('click', closeComparisonModal);
-comparisonRange.addEventListener('input', updateComparisonView);
-
-modeFadeBtn.addEventListener('click', () => { comparisonMode = 'fade'; updateComparisonView(); });
-modeSliderBtn.addEventListener('click', () => { comparisonMode = 'slider'; updateComparisonView(); });
-modeDiffBtn.addEventListener('click', () => { comparisonMode = 'diff'; updateComparisonView(); });
-comparisonSwapBtn.addEventListener('click', swapComparisonImages);
-
-alignHSelect.addEventListener('change', updateComparisonView);
-alignVSelect.addEventListener('change', updateComparisonView);
-toggleStretchBtn.addEventListener('click', () => { isStretched = !isStretched; updateComparisonView(); });
-
-zoomInBtn.addEventListener('click', () => { zoomLevel = Math.min(zoomLevel * 1.2, 5); updateComparisonView(); });
-zoomOutBtn.addEventListener('click', () => { zoomLevel = Math.max(zoomLevel / 1.2, 0.1); updateComparisonView(); });
-zoomFitBtn.addEventListener('click', zoomFit);
-
-comparisonModal.addEventListener('click', (e) => {
-    if (e.target === comparisonModal || e.target.classList.contains('comparison-viewport')) {
-        closeComparisonModal();
-    }
-});
-
-comparisonSliderLine.addEventListener('mousedown', startDragging);
-comparisonSliderLine.addEventListener('touchstart', startDragging, { passive: false });
-
-comparisonContainer.addEventListener('mousedown', (e) => {
-    if (comparisonMode === 'slider' && e.target !== comparisonSliderLine) {
-        startDragging(e);
-    }
-});
 
 // Lightbox Listeners
 lightboxClose.addEventListener('click', () => window.LightboxController.close());
@@ -2008,58 +1938,53 @@ window.addEventListener('load', async () => {
         ShortcutManager.register({
             id: 'compare-mode-fade', label: 'Fade Mode', category: 'comparison',
             defaultKey: '1', context: 'comparison',
-            callback: () => { comparisonMode = 'fade'; comparisonRange.value = 50; updateComparisonView(); }
+            callback: () => setComparisonMode('fade')
         });
         ShortcutManager.register({
-            id: 'compare-mode-slider', label: 'Slider Mode', category: 'comparison',
+            id: 'compare-mode-slider', label: 'Wipe Mode', category: 'comparison',
             defaultKey: '2', context: 'comparison',
-            callback: () => { comparisonMode = 'slider'; comparisonRange.value = 50; updateComparisonView(); }
+            callback: () => setComparisonMode('wipe')
         });
         ShortcutManager.register({
-            id: 'compare-mode-diff', label: 'Diff Mode', category: 'comparison',
+            id: 'compare-mode-diff', label: 'Difference Mode', category: 'comparison',
             defaultKey: '3', context: 'comparison',
-            callback: () => { comparisonMode = 'diff'; comparisonRange.value = 30; updateComparisonView(); }
+            callback: () => setComparisonMode('difference')
         });
         ShortcutManager.register({
             id: 'compare-swap', label: 'Swap Images', category: 'comparison',
             defaultKey: 's', context: 'comparison',
-            callback: () => swapComparisonImages()
+            callback: e => { if (!e?.repeat) comparisonSession?.viewer?.swapPair(); }
         });
         ShortcutManager.register({
             id: 'compare-zoom-in', label: 'Zoom In', category: 'comparison',
             defaultKey: '+', context: 'comparison',
-            callback: () => { zoomLevel = Math.min(zoomLevel * 1.2, 5); updateComparisonView(); }
+            callback: () => comparisonSession?.viewer?.zoomIn()
         });
         ShortcutManager.register({
             id: 'compare-zoom-out', label: 'Zoom Out', category: 'comparison',
             defaultKey: '-', context: 'comparison',
-            callback: () => { zoomLevel = Math.max(zoomLevel / 1.2, 0.1); updateComparisonView(); }
+            callback: () => comparisonSession?.viewer?.zoomOut()
         });
         ShortcutManager.register({
             id: 'compare-zoom-fit', label: 'Fit to Viewport', category: 'comparison',
             defaultKey: '0', context: 'comparison',
-            callback: () => zoomFit()
+            callback: () => comparisonSession?.viewer?.zoomToFit()
         });
         ShortcutManager.register({
             id: 'compare-range-left', label: 'Adjust Range Left', category: 'comparison',
             defaultKey: 'ArrowLeft', context: 'comparison',
-            callback: () => {
-                comparisonRange.value = Math.max(0, parseInt(comparisonRange.value) - 5);
-                updateComparisonView();
-            }
+            callback: () => adjustComparisonRange(-1)
         });
         ShortcutManager.register({
             id: 'compare-range-right', label: 'Adjust Range Right', category: 'comparison',
             defaultKey: 'ArrowRight', context: 'comparison',
-            callback: () => {
-                comparisonRange.value = Math.min(100, parseInt(comparisonRange.value) + 5);
-                updateComparisonView();
-            }
+            callback: () => adjustComparisonRange(1)
         });
         ShortcutManager.register({
             id: 'compare-close', label: 'Close Comparison', category: 'comparison',
             defaultKey: 'Escape', context: 'comparison',
-            callback: () => closeComparisonModal()
+            // y11n may already have consumed the press to cancel a drag or crosshair.
+            callback: e => { if (!e?.repeat) closeComparisonModal(); }
         });
 
         // --- Editor shortcuts ---

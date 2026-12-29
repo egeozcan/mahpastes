@@ -736,7 +736,7 @@ test.describe('Modal layering and keyboard ownership', () => {
   test.describe('accessible names', () => {
     test('icon-only buttons have accessible names', async ({ app }) => {
       for (const id of ['metadata-close', 'settings-close', 'maintenance-close', 'plugins-close',
-        'queue-modal-close', 'api-modal-close', 'api-key-copy-btn', 'zoom-out', 'zoom-in']) {
+        'queue-modal-close', 'api-modal-close', 'api-key-copy-btn', 'comparison-close']) {
         await expect(app.page.locator(`#${id}`), id).toHaveAttribute('aria-label', /\S/);
       }
     });

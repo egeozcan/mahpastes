@@ -233,6 +233,20 @@ test.describe('Context Menu Keyboard Navigation', () => {
     await expect(copyTrigger).toBeFocused();
   });
 
+  test('holding Enter on Copy opens its submenu without running the first action', async ({ app }) => {
+    const imagePath = await createTempFile(generateTestImage(), 'png');
+    await app.uploadFile(imagePath);
+    await app.openCardMenu(path.basename(imagePath));
+    await app.page.locator(selectors.cardMenu.copyTrigger).focus();
+    await app.page.keyboard.down('Enter');
+    await app.page.keyboard.down('Enter');
+    await app.page.keyboard.up('Enter');
+    const submenu = app.page.locator(selectors.cardMenu.submenu);
+    await expect(submenu.getByRole('menuitem').first()).toBeFocused();
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.press('Escape');
+  });
+
   test('should close menu with Escape', async ({ app }) => {
     const imagePath = await createTempFile(generateTestImage(), 'png');
     await app.uploadFile(imagePath);

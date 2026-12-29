@@ -345,8 +345,9 @@ const ShortcutManager = (() => {
         // Input guard: suppress shortcuts when interacting with form fields. Escape
         // normally closes the active modal, except for editor controls that use it
         // locally to dismiss an inline mode without closing the whole editor.
-        const tag = e.target.tagName;
-        const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable;
+        const target = e.composedPath()[0];
+        const tag = target.tagName;
+        const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
         const handlesEscapeLocally = e.target.matches?.('#editor-filename, #text-editor-find, #text-editor-replace, #canvas-text-input');
         if (isEditable && (e.key !== 'Escape' || handlesEscapeLocally) && !firesInInputs(e)) return;
         const typingTarget = isEditable && e.key !== 'Escape';
@@ -562,7 +563,7 @@ const ShortcutManager = (() => {
     function openCheatSheet() {
         const overlay = document.getElementById('shortcuts-cheatsheet');
         if (!overlay) return;
-        lastFocusedBeforeCheatSheet = document.activeElement;
+        lastFocusedBeforeCheatSheet = focusedControl();
         overlay.removeAttribute('inert');
         overlay.classList.remove('opacity-0', 'pointer-events-none');
         overlay.classList.add('opacity-100');
@@ -584,7 +585,7 @@ const ShortcutManager = (() => {
         overlay.classList.remove('opacity-100');
         overlay.setAttribute('inert', '');
         if (lastFocusedBeforeCheatSheet) {
-            lastFocusedBeforeCheatSheet.focus();
+            restoreFocus(lastFocusedBeforeCheatSheet);
             lastFocusedBeforeCheatSheet = null;
         }
     }
@@ -763,7 +764,31 @@ const ShortcutManager = (() => {
     // --- Init ---
 
     async function init() {
-        document.addEventListener('keydown', handleKeydown, true);
+        const comparison = document.getElementById('comparison-modal');
+        const comparisonKeys = new Set();
+        document.addEventListener('keyup', e => comparisonKeys.delete(e.code || e.key), true);
+        document.addEventListener('keydown', e => {
+            // Opening and closing Compare moves focus during keydown. Keep
+            // repeats on the same side of the dialog. Holding Enter on a
+            // viewer button (e.g. Swap) must not send repeated clicks either.
+            const key = e.code || e.key;
+            const inComparison = comparison?.contains(e.target) ?? false;
+            if (!e.repeat) {
+                if (inComparison) comparisonKeys.add(key);
+                else comparisonKeys.delete(key);
+            } else if (inComparison !== comparisonKeys.has(key)
+                || (inComparison && e.key === 'Enter' && e.composedPath()[0].tagName === 'BUTTON')) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            // The component gets first refusal on pan arrows and Escape to
+            // leave the crosshair or cancel a drag.
+            if (e.target.localName !== 'y11n-image-compare') handleKeydown(e);
+        }, true);
+        document.addEventListener('keydown', e => {
+            if (e.target.localName === 'y11n-image-compare' && !e.defaultPrevented) handleKeydown(e);
+        });
         await loadUserOverrides();
         if (migrateRenamedOverrides()) {
             rebuildBindings();

@@ -248,6 +248,8 @@
         dialog.close();
         dialog.remove();
         lastFocus?.focus?.({ preventScroll: true });
+        // A temporary opener such as Compare can own large image buffers.
+        lastFocus = null;
         restoreWindow?.();
         restoreWindow = null;
     }

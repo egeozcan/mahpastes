@@ -4,183 +4,52 @@ sidebar_position: 3
 
 # Image Comparison
 
-Compare two images using fade, slider, and diff modes. Includes zoom, alignment controls, image info, and keyboard shortcuts.
+Select two image clips in the gallery, then choose **More → Compare** in the [bulk action bar](./bulk-actions.md). You can also right-click either selected clip and choose **Compare**.
 
-## Starting a Comparison
+The first image you select is **Base** and the second is **Compare**. The viewer opens with both images centered, fitted to the window and blended at 50%. The header shows each file's name, original dimensions, format and size. **Swap** reverses the pair. Your original clips stay unchanged.
 
-1. Select exactly two image clips using the checkboxes
-2. The **Compare** button appears in the bulk action bar
-3. Click **Compare** to open the comparison modal with both images loaded
+![Wipe showing the base and comparison on either side of the divider](/img/screenshots/image-comparison.png)
 
-![Image comparison](/img/screenshots/image-comparison.png)
+## Find the changes
 
-## Comparison Modes
+1. Choose **Wipe** or press **2**. Drag the divider or click anywhere on the image to put the base on the left and the comparison on the right.
+2. Choose **Diff** or press **3**. Black shows where the images match. Color shows where they differ. Try **Invert** for a light background.
+3. Raise **Gain** from 1× toward 10× to reveal subtle changes. Gain only brightens the map. The percentage counts every detectable pixel change, even at 1×.
+4. Open **Diff Breakdown** for a grid of nine regions. If most changes are in one corner, zoom in there and switch back to Wipe to see what moved.
 
-### Fade Mode
+![Diff highlighting changes in color against a black background](/img/screenshots/image-comparison-diff.png)
 
-Transition between two images with opacity control.
+### What the percentage means
 
-**How it works:**
-- A slider controls the blend between images
-- 0% = First image only
-- 100% = Second image only
-- Any position in between = Blended view
+The viewer measures the share of the aligned image area where the rendered colors differ. Changing alignment or stretching an image can change the result. Panning leaves it alone. Zooming preserves the measurement for raster images such as PNGs and JPEGs. If either image is an SVG, the viewer can measure it again at the new display resolution.
 
-**Best for:**
-- Subtle color changes
-- Overall composition differences
-- A/B testing designs
+Both images are drawn against black. Transparent or uncovered areas can match solid black, so even **0% changed** can appear for files with different dimensions or transparency. Check the dimensions in the header and the size warning below the images.
 
-### Slider Mode
+Large comparisons use a smaller grid and are marked **sampled**. A sample can miss small changes. When the sample finds no change, the viewer marks the result **inconclusive**.
 
-A vertical divider reveals each image on its respective side.
+Diff freezes animations and images it can't verify as still. The viewer can reduce those frames to 2,048 pixels on the longest side, even when the comparison grid fits. If you see a **scaled-down frozen frame** notice, the percentage describes the smaller preview. Check the originals for fine detail.
 
-**How it works:**
-- Drag the vertical divider left or right
-- Left side shows the first image, right side shows the second
-- Click anywhere in the comparison area to reposition the divider (not just the handle)
-- The position slider below also controls the divider
-- Touch drag is supported
+## Choose a view
 
-**Best for:**
-- Pixel-perfect comparisons
-- Spotting specific differences
-- Before/after views
+| Mode | When to use it |
+| --- | --- |
+| **Side-by-Side** | Inspect the same spot in separate panes with a synchronized crosshair. |
+| **Toggle** | Click the image to switch versions without blending them. |
+| **Fade** | Move the slider from the base at 0% to the comparison at 100%. Double edges can reveal a misalignment. |
+| **Wipe** | Slide the divider across a detail to compare its two versions. |
+| **Onion** | Adjust the opacity of the overlay or turn on **Color Tint** to distinguish overlapping outlines. |
+| **Diff** | Locate and measure changed pixels. |
 
-### Diff Mode
+## Zoom and align
 
-Shows pixel-level differences between the two images.
+- Use **+** and **−**, pinch, or hold **Ctrl** (**Cmd** on macOS) and scroll over a detail. The zoom readout switches between **Fit** and 100%. **Reset** recenters the view at Fit.
+- Drag to pan both images together, focus the image area and use the arrow keys, or use **Transform & Align → Viewport Pan**. Turn on **Wheel Zoom** to zoom with a plain scroll wheel.
+- Different-sized images start at their original sizes relative to each other. Open **Transform & Align** to line up corners, nudge one image by a few pixels, or adjust its perspective. **Stretch to match** scales the images to the same bounds and can change their proportions.
 
-**How it works:**
-- Pixels that differ are highlighted; identical pixels are dimmed
-- A threshold slider (1--100) controls sensitivity -- lower values catch smaller differences
-- A similarity percentage score is displayed, showing how closely the images match
-- The default threshold is 30 when switching to Diff mode via keyboard shortcut
+## Keyboard and closing
 
-**Best for:**
-- Finding subtle changes between revisions
-- Verifying that two images are identical
-- QA and regression testing of visual output
+Press **1** for Fade, **2** for Wipe, **3** for Diff, **S** to swap and **0** for Fit. Use **Tab** and **Shift+Tab** to move between controls. In Toggle, focus the image and press **Space** or **Enter** to switch versions. See [comparison shortcuts](../getting-started/keyboard-shortcuts.md#comparison-modal) for the full list.
 
-:::note
-Diff images are cached per threshold value during a comparison session. Changing the threshold triggers a new backend computation, but returning to a previously used threshold value loads instantly from cache.
-:::
+Click **×** or press **Esc** to close. If you're using the keyboard crosshair or dragging a divider or warp corner, **Esc** ends that interaction first. Reopening starts a fresh comparison with your gallery selection.
 
-## Controls
-
-### Swap
-
-Click the **Swap** button (or press <span className="keyboard-key">S</span>) to swap the two comparison images. The first image becomes the second and vice versa.
-
-### Image Info
-
-Displays dimensions, file size, and content type for both images in the comparison header. A warning indicator appears when the two images have different dimensions.
-
-### Zoom
-
-| Control | Action |
-|---------|--------|
-| **Zoom In** button | Multiply zoom by 1.2x (max 500%) |
-| **Zoom Out** button | Divide zoom by 1.2x (min 10%) |
-| **Fit** button | Fit images to viewport (capped at 100%) |
-| Scroll (wheel or two fingers) | Pan a zoomed-in pair; <span className="keyboard-key">Shift</span> + wheel pans sideways |
-| <span className="keyboard-key">Ctrl</span>/<span className="keyboard-key">Cmd</span> + wheel | Zoom |
-
-The current zoom level is displayed as a percentage. Zoom is applied via CSS transform.
-
-### Alignment
-
-Position the images within the comparison viewport:
-- **Horizontal**: Left, Center, or Right
-- **Vertical**: Top, Middle, or Bottom
-
-### Stretch
-
-When images have different sizes:
-- **Off**: Images display at natural size with `object-fit: contain`
-- **On**: Images are stretched to 100% of the container width and height with `object-fit: fill`
-
-:::tip Comparing Different-Sized Images
-Enable Stretch mode when comparing images of different dimensions. This aligns them spatially for easier comparison.
-:::
-
-## Use Cases
-
-### Design Review
-
-1. Export two versions of a design
-2. Import both into mahpastes
-3. Compare to review changes
-4. Use slider mode to check alignment
-
-### Bug Verification
-
-1. Screenshot before the fix
-2. Screenshot after the fix
-3. Compare to verify the bug is resolved
-4. Use fade mode to highlight the change
-
-### Photo Editing
-
-1. Original photo
-2. Edited version
-3. Compare to judge the edit quality
-4. Zoom in to check details
-
-### A/B Testing Designs
-
-1. Variant A screenshot
-2. Variant B screenshot
-3. Switch between with fade mode
-4. Present to stakeholders
-
-## Keyboard Shortcuts
-
-| Shortcut | Action |
-|----------|--------|
-| <span className="keyboard-key">1</span> | Fade Mode |
-| <span className="keyboard-key">2</span> | Slider Mode |
-| <span className="keyboard-key">3</span> | Diff Mode |
-| <span className="keyboard-key">S</span> | Swap Images |
-| <span className="keyboard-key">+</span> / <span className="keyboard-key">=</span> | Zoom In |
-| <span className="keyboard-key">-</span> | Zoom Out |
-| <span className="keyboard-key">0</span> | Fit to Viewport |
-| <span className="keyboard-key">←</span> / <span className="keyboard-key">→</span> | Adjust fade/slider/diff range |
-| <span className="keyboard-key">Esc</span> | Close Comparison |
-
-## Tips
-
-### Getting the Best Comparison
-
-- **Same dimensions**: Crop images to the same size before importing
-- **Same position**: Screenshot the same area for accurate comparison
-- **High zoom**: Check fine details at high zoom levels
-- **All three modes**: Use fade for overview, slider for spatial inspection, diff for pixel-level analysis
-
-### Common Workflow
-
-1. Take screenshots of both states
-2. Paste into mahpastes
-3. Select both, click Compare
-4. Start with fade mode to see overall changes
-5. Switch to slider mode for precise inspection
-6. Use diff mode to find subtle pixel differences
-7. Zoom into areas of interest
-8. Close when done
-
-## Defaults
-
-- Mode: Fade
-- Slider/opacity position: 50% (Diff mode defaults threshold to 30)
-- Alignment: Center / Middle
-- Stretch: Off
-
-## Closing
-
-Close the comparison modal by clicking the X button, clicking outside the comparison area, or pressing <span className="keyboard-key">Esc</span>.
-
-## Limitations
-
-- Only two images can be compared at once
-- Slider mode has a vertical divider only (no horizontal split)
-- Very large images may affect performance
+The viewer runs locally. In server mode it loads the images from your own server with the usual 64 MiB preview limit per image. If an image fails to load, use **Retry**. If the viewer itself fails to open, close it and choose **Compare** again.

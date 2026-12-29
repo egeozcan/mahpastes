@@ -56,7 +56,7 @@ sidebar_position: 1
 | **Archive** | Keep important clips separate from active workspace |
 | **Lightbox** | Full-screen image viewer with zoom, pan, and navigation |
 | **Image Editor** | Annotate with brush, shapes, and text |
-| **Image Comparison** | Compare two images with fade, slider, or diff modes |
+| **[Image Comparison](./features/image-comparison.md)** | Align two images, wipe between versions, and measure pixel changes locally |
 | **Text Editor** | Edit text, code, JSON, and HTML clips directly |
 | **Watch Folders** | Automatically import files from folders |
 | **Bulk Actions** | Select multiple clips to copy, archive, download, or delete |

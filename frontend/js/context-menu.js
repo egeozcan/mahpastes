@@ -472,7 +472,8 @@ const ContextMenu = (() => {
             case 'Enter':
             case ' ':
                 e.preventDefault();
-                if (idx >= 0) {
+                // The key that opened the menu can still be down as focus moves.
+                if (!e.repeat && idx >= 0) {
                     const focused = items[idx];
                     if (focused.classList.contains('card-menu-submenu-trigger')) {
                         openSubmenu(focused);
@@ -527,7 +528,7 @@ const ContextMenu = (() => {
             case 'Enter':
             case ' ':
                 e.preventDefault();
-                if (idx >= 0) {
+                if (!e.repeat && idx >= 0) {
                     items[idx].click();
                 }
                 break;

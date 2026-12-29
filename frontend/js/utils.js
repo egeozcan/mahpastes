@@ -46,12 +46,13 @@ window.__testHelpers = {};
         return false;
     }
 
-    function modalCanConsumeScroll(target, deltaX, deltaY) {
-        if (!(target instanceof Element)) return false;
-        const modal = target.closest(openModalSelector);
+    function modalCanConsumeScroll(event, deltaX, deltaY) {
+        const modal = event.target.closest?.(openModalSelector);
         if (!modal) return false;
 
-        for (let element = target; element; element = element.parentElement) {
+        // The document sees the host as the target for events inside a web
+        // component. Its scrollable panels are only on the composed path.
+        for (const element of event.composedPath()) {
             if (canConsumeScroll(element, deltaX, deltaY)) return true;
             if (element === modal) break;
         }
@@ -65,7 +66,7 @@ window.__testHelpers = {};
     }, { passive: true });
 
     document.addEventListener('wheel', (event) => {
-        if (!documentScrollLocked || modalCanConsumeScroll(event.target, event.deltaX, event.deltaY)) return;
+        if (!documentScrollLocked || modalCanConsumeScroll(event, event.deltaX, event.deltaY)) return;
         event.preventDefault();
     }, { capture: true, passive: false });
 
@@ -86,7 +87,7 @@ window.__testHelpers = {};
         const deltaY = lastTouchY - currentTouchY;
         lastTouchX = currentTouchX;
         lastTouchY = currentTouchY;
-        if (!modalCanConsumeScroll(event.target, deltaX, deltaY)) event.preventDefault();
+        if (!modalCanConsumeScroll(event, deltaX, deltaY)) event.preventDefault();
     }, { capture: true, passive: false });
 
     const clearTouch = () => {
@@ -181,7 +182,7 @@ function showConfirmDialog(title, message, callback, cancelCallback, options) {
     dialogContent.classList.remove('scale-95');
     dialogContent.classList.add('scale-100');
 
-    confirmOpener = document.activeElement;
+    confirmOpener = focusedControl();
     if (confirmFocusTrapCleanup) confirmFocusTrapCleanup();
     confirmFocusTrapCleanup = trapFocus(dialog);
     setTimeout(() => {
@@ -230,7 +231,7 @@ function showPromptDialog(title, defaultValue, callback) {
     dialogContent.classList.remove('scale-95');
     dialogContent.classList.add('scale-100');
 
-    promptOpener = document.activeElement;
+    promptOpener = focusedControl();
     if (promptFocusTrapCleanup) promptFocusTrapCleanup();
     promptFocusTrapCleanup = trapFocus(dialog);
     setTimeout(() => {
@@ -289,7 +290,7 @@ function showConflictDialog(filenames, onResolve) {
     dialogContent.classList.remove('scale-95');
     dialogContent.classList.add('scale-100');
 
-    if (!dialog.contains(document.activeElement)) conflictOpener = document.activeElement;
+    if (!dialog.contains(document.activeElement)) conflictOpener = focusedControl();
     if (conflictFocusTrapCleanup) conflictFocusTrapCleanup();
     conflictFocusTrapCleanup = trapFocus(dialog);
     setTimeout(() => {
@@ -319,6 +320,13 @@ function closeConflictDialog(resolution) {
     if (cb) cb(resolution);
 }
 
+// A dialog over Compare needs the actual control to restore focus. The
+// component host reported by document.activeElement cannot itself take focus.
+function focusedControl() {
+    const active = document.activeElement;
+    return active?.shadowRoot?.activeElement || active;
+}
+
 /**
  * Trap Tab/Shift+Tab focus within a container.
  * Returns a cleanup function to remove the listener.
@@ -331,18 +339,26 @@ function trapFocus(container) {
         // focusable without a tabindex, so the previous selector — which relied on
         // `textarea` matching the old text editor — would have dropped the editor
         // out of the trap entirely.
-        const focusable = Array.from(container.querySelectorAll(
-            'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
-        )).filter(el => el.offsetParent !== null || el.offsetWidth > 0);
+        const selector = 'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+        // A web component can opt its open shadow tree into the tab order.
+        // Query on each Tab because mode changes can replace or hide controls.
+        const focusable = Array.from(container.querySelectorAll(selector + ', [data-focus-shadow]'))
+            .flatMap(el => el.hasAttribute('data-focus-shadow') && el.shadowRoot
+                ? Array.from(el.shadowRoot.querySelectorAll(selector + ', summary'))
+                    .filter(child => child.tabIndex >= 0 && !child.matches(':disabled') && !child.closest('[inert]'))
+                : el)
+            .filter(el => el.offsetParent !== null || el.offsetWidth > 0);
         if (focusable.length === 0) return;
 
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
 
-        if (e.shiftKey && document.activeElement === first) {
+        const active = e.composedPath()[0];
+        // Clicking a dialog's plain text can focus the container itself.
+        if (e.shiftKey && (active === first || active === container)) {
             last.focus();
             e.preventDefault();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && active === last) {
             first.focus();
             e.preventDefault();
         }
@@ -392,11 +408,12 @@ function restoreFocus(opener) {
     // An opener on the page itself (header, gallery, bottom bar) sits beneath
     // every layer: when one is still open — a plugin result that arrived while
     // a prompt was up — focus goes into that layer, not behind it.
-    const behindLayer = layer && opener && !opener.closest?.('[aria-modal="true"]')
-        && !!opener.closest?.('header, main, footer');
-    if (opener && opener !== document.body && opener.isConnected && !opener.closest('[inert]') && !behindLayer) {
+    const host = opener?.getRootNode().host || opener;
+    const behindLayer = layer && host && !host.closest?.('[aria-modal="true"]')
+        && !!host.closest?.('header, main, footer');
+    if (opener && opener !== document.body && opener.isConnected && !host.closest('[inert]') && !behindLayer) {
         opener.focus();
-        return;
+        if (document.activeElement === host) return;
     }
     // A gallery reload while the layer was open replaced the opener's card:
     // land on the same clip's new card rather than out in the header.
@@ -440,8 +457,8 @@ function createModalFocus(modal) {
     }
 
     return {
-        open(initial) {
-            if (!releaseTrap) opener = document.activeElement;
+        open(initial, trigger = focusedControl()) {
+            if (!releaseTrap) opener = trigger;
             else releaseTrap();
             releaseTrap = trapFocus(modal);
             if (isCoveredByHigherLayer(modal)) return;

@@ -422,7 +422,7 @@ function openBulkMoreMenu(anchor) {
     if (items.length === 0) return;
     ContextMenu.open(items, null, anchor, (menuAction, _id, item) => {
         if (menuAction === 'compare') {
-            openComparisonModal();
+            openComparisonModal(anchor);
             return;
         }
         if (menuAction === 'compare-hint') {
@@ -534,7 +534,7 @@ function handleBulkMenuAction(action, popoverAnchor) {
             bulkDownload();
             break;
         case 'bulk-compare':
-            openComparisonModal();
+            openComparisonModal(popoverAnchor);
             break;
         case 'bulk-archive':
             bulkArchive();
@@ -2132,6 +2132,7 @@ function updateBulkToolbar() {
                 itemSelector: 'button:not(.hidden):not([style*="display: none"])',
                 orientation: 'horizontal',
                 wrap: false,
+                onActivate: (button) => button.click(),
             });
         } else {
             bulkToolbarRover.update();

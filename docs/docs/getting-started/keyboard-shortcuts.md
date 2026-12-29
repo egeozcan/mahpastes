@@ -118,20 +118,21 @@ When a dropdown menu is open inside the lightbox:
 
 ## Comparison Modal
 
-When the image comparison modal is open:
+These shortcuts apply inside [Image Comparison](../features/image-comparison.md). A focused slider or text field uses its own keys.
 
 | Shortcut | Action |
 |----------|--------|
 | <span className="keyboard-key">1</span> | Fade mode |
-| <span className="keyboard-key">2</span> | Slider mode |
+| <span className="keyboard-key">2</span> | Wipe mode |
 | <span className="keyboard-key">3</span> | Diff mode |
 | <span className="keyboard-key">S</span> | Swap images |
 | <span className="keyboard-key">+</span> | Zoom in |
 | <span className="keyboard-key">-</span> | Zoom out |
 | <span className="keyboard-key">0</span> | Fit to viewport |
-| <span className="keyboard-key">←</span> | Adjust range left |
-| <span className="keyboard-key">→</span> | Adjust range right |
-| <span className="keyboard-key">Esc</span> | Close comparison |
+| <span className="keyboard-key">←</span> / <span className="keyboard-key">→</span> | Decrease or increase Fade, Wipe, Onion opacity, or Diff gain |
+| Arrow keys with the image area focused | Pan the images or move the active crosshair |
+| <span className="keyboard-key">Space</span> / <span className="keyboard-key">Enter</span> with the image area focused | Switch images in Toggle mode |
+| <span className="keyboard-key">Esc</span> | Cancel an active divider or warp drag, leave the crosshair, or close the comparison |
 
 ## Image Editor
 

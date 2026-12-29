@@ -9,8 +9,10 @@ import { selectors } from '../../helpers/selectors';
  */
 test.describe('Settings - about and release check', () => {
   test.afterEach(async ({ app }) => {
-    await app.page.evaluate(async () => {
+    await app.page.locator(selectors.settings.updateCheckToggle).evaluate(async (toggle: HTMLInputElement) => {
       await (window as any).go.main.AppInfoService.SetUpdateCheckEnabled(true);
+      // The next test can reuse this page. The setting is only read at startup.
+      toggle.checked = true;
     });
     const modal = app.page.locator(selectors.settings.modal);
     if (await modal.evaluate((el) => el.classList.contains('opacity-100'))) {
