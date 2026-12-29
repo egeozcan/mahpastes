@@ -473,15 +473,32 @@ function stabilizeSvgComparison(viewer) {
 function populateComparison(viewer, clips, urls) {
     viewer.addEventListener('y11n-diff-change', updateComparisonNotice);
     viewer.addEventListener('y11n-mode-change', updateComparisonNotice);
-    if (clips.some(clip => clip.content_type.toLowerCase().startsWith('image/svg+xml'))) {
+    const hasSvg = clips.some(clip => clip.content_type.toLowerCase().startsWith('image/svg+xml'));
+    if (hasSvg) {
         viewer.setAttribute('data-has-svg', '');
         stabilizeSvgComparison(viewer);
-        // The SVG workspace is hidden while loading, including the viewport
-        // where the component normally parks focus during a retry.
-        viewer.addEventListener('y11n-retry', () => {
-            if (document.activeElement === viewer) comparisonClose.focus();
-        });
     }
+
+    // Older webviews don't expose :state(loading). Track the displayed
+    // images, since a slotted input can finish before its viewer image.
+    const pending = new Set(clips.keys());
+    const settleImage = index => {
+        if (!pending.delete(index) || pending.size) return;
+        // The capture listener runs before y11n reads the SVG dimensions.
+        // Keep the workspace hidden through that read.
+        requestAnimationFrame(() => {
+            if (!pending.size) viewer.removeAttribute('data-loading');
+        });
+    };
+    viewer.addEventListener('y11n-warning', ({ detail }) => {
+        if (detail.code === 'IMAGE_LOAD_ERROR') settleImage(detail.imageIndex);
+    });
+    viewer.addEventListener('y11n-retry', ({ detail }) => {
+        // Hiding the SVG workspace also hides y11n's retry focus target.
+        if (hasSvg && document.activeElement === viewer) comparisonClose.focus();
+        pending.add(detail.index);
+        viewer.setAttribute('data-loading', '');
+    });
 
     const names = clips.map((clip, i) => clip.filename || `Image ${i + 1}`);
     const labels = names.map(name => {
@@ -507,6 +524,7 @@ function populateComparison(viewer, clips, urls) {
         info.textContent = `${type} · ${size}`;
         const showDimensions = ({ target }) => {
             if (target.src !== img.src || !target.naturalWidth) return;
+            if (target !== img) settleImage(index);
             info.textContent = `${target.naturalWidth}×${target.naturalHeight} · ${type} · ${size}`;
         };
         img.onload = showDimensions;
@@ -560,7 +578,7 @@ async function openComparisonModal(opener) {
         session.viewer = viewer;
         if (session.pendingMode) viewer.mode = session.pendingMode;
         populateComparison(viewer, clips, urls);
-        comparisonWorkspace.append(viewer);
+        comparisonWorkspace.prepend(viewer);
     } catch (error) {
         if (session !== comparisonSession) return;
         comparisonStatus.textContent = 'Could not compare images. ' + errText(error);

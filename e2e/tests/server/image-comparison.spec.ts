@@ -26,15 +26,33 @@ async function selectPair(page: Page, server: ServerHandle, images: Buffer[], fo
   await page.locator('#api-key').fill(server.bootstrapKey);
   await page.getByRole('button', { name: /sign in/i }).click();
   await page.waitForURL(server.url + '/');
+  await checkPair(page, ids);
+  return ids;
+}
+
+async function checkPair(page: Page, ids: number[]) {
   for (const id of ids) {
     await page.locator(gallery.clipCardById(String(id))).locator(gallery.clipCheckbox).check({ force: true });
   }
-  return ids;
+}
+
+function disableCustomStates() {
+  if (window.ElementInternals) Reflect.deleteProperty(ElementInternals.prototype, 'states');
 }
 
 async function compare(page: Page) {
   await page.locator(selectors.bulk.moreButton).click();
   await page.getByRole('menuitem', { name: 'Compare', exact: true }).click();
+}
+
+async function holdRequests(page: Page, url: string) {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url, async route => {
+    await pending;
+    await route.continue();
+  });
+  return release;
 }
 
 test('the embedded viewer uses protected full images and measures locally, even for a one-level change', async ({ page }) => {
@@ -47,29 +65,19 @@ test('the embedded viewer uses protected full images and measures locally, even 
     const requests: string[] = [];
     page.on('request', req => requests.push(req.url()));
     const viewer = page.locator(comparison.viewer);
-    let release!: () => void;
-    const loading = new Promise<void>(resolve => { release = resolve; });
-    let releasePreview!: () => void;
-    const preview = new Promise<void>(resolve => { releasePreview = resolve; });
-    await page.route(`**/clips/${ids[1]}/data?preview=1`, async route => {
-      await preview;
-      await route.continue();
-    });
-    await page.route('**/dist/image-compare.bundle.js', async route => {
-      await loading;
-      await route.continue();
-    });
+    const releaseBundle = await holdRequests(page, '**/dist/image-compare.bundle.js');
+    const releasePreview = await holdRequests(page, `**/clips/${ids[1]}/data?preview=1`);
     try {
       await compare(page);
       await expect(page.locator(comparison.status)).toBeVisible();
       await expect(page.locator(comparison.status)).toContainText('Loading');
       await expect(viewer).toHaveCount(0);
       await page.keyboard.press('3');
-      release();
+      releaseBundle();
       await expect(viewer).toBeVisible();
       await expect(page.locator(comparison.status)).toBeInViewport();
     } finally {
-      release();
+      releaseBundle();
       releasePreview();
     }
     await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
@@ -187,9 +195,20 @@ test('SVGs use their own dimensions even when WebKit lays out a loading pair', a
         <circle cx="300" cy="170" r="${radius}" fill="navy"/>
       </svg>`,
     ));
-    await selectPair(page, server, images, 'svg');
-    await compare(page);
+    const ids = await selectPair(page, server, images, 'svg');
+    // Older webviews don't expose :state(loading). Without waiting for both
+    // images before layout, WebKit can measure the 800×600 placeholder.
+    await page.evaluate(disableCustomStates);
+    const release = await holdRequests(page, `**/clips/${ids[1]}/data?preview=1`);
     const viewer = page.locator(comparison.viewer);
+    try {
+      await compare(page);
+      await expect(viewer).toBeVisible();
+      await expect(page.locator(comparison.status)).toBeInViewport();
+    } finally {
+      release();
+    }
+    await expect(page.locator(comparison.status)).toBeHidden();
     await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
     // Both have the same size. Only a narrow ring should differ.
     await expect(viewer.locator(comparison.statusBar)).toContainText('2 images · 600×320');
@@ -204,11 +223,21 @@ test('SVGs use their own dimensions even when WebKit lays out a loading pair', a
       }
       return true;
     })).toBe(true);
+    const changed = await metrics.innerText();
     const details = viewer.getByText('Diff Breakdown', { exact: true });
     await details.click();
     await expect(viewer.getByRole('table')).toBeVisible();
     await details.click();
     await expect(metrics).toBeVisible();
+
+    // Reload to restore the browser's built-in custom states. The same
+    // viewport and pair should produce the same result with or without them.
+    await page.reload();
+    await checkPair(page, ids);
+    await compare(page);
+    await viewer.getByRole('button', { name: 'Diff', exact: true }).click();
+    await expect(viewer.locator(comparison.statusBar)).toContainText('2 images · 600×320');
+    await expect(metrics).toHaveText(changed);
   } finally {
     await server.stop();
   }
@@ -221,6 +250,7 @@ test('focus stays in Compare while an SVG retry is waiting for the server', asyn
       `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320"><rect width="100%" height="100%" fill="${fill}"/></svg>`,
     ));
     const ids = await selectPair(page, server, images, 'svg');
+    await page.evaluate(disableCustomStates);
     const url = `**/clips/${ids[1]}/data?preview=1`;
     await page.route(url, route => route.abort());
     await compare(page);
@@ -228,12 +258,7 @@ test('focus stays in Compare while an SVG retry is waiting for the server', asyn
     const retry = viewer.getByRole('button', { name: /retry/i });
     await expect(retry).toBeVisible();
     await page.unroute(url);
-    let release!: () => void;
-    const loading = new Promise<void>(resolve => { release = resolve; });
-    await page.route(url, async route => {
-      await loading;
-      await route.continue();
-    });
+    const release = await holdRequests(page, url);
     try {
       await retry.press('Enter');
       await expect(page.locator(comparison.closeButton)).toBeFocused();
@@ -244,7 +269,9 @@ test('focus stays in Compare while an SVG retry is waiting for the server', asyn
       release();
     }
     await expect(page.locator(comparison.imageInfo)).toContainText(/600×320.*600×320/);
+    await expect(page.locator(comparison.status)).toBeHidden();
     await page.keyboard.press('3');
+    await expect(viewer.locator(comparison.statusBar)).toContainText('2 images · 600×320');
     await expect(viewer.locator(comparison.metrics)).toHaveText('100% changed');
   } finally {
     await server.stop();

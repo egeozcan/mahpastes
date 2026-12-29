@@ -646,7 +646,7 @@ input[type="range"].lightbox-range::-moz-range-thumb {
 }
 
 /* Server previews can still be in flight after the viewer has mounted. */
-#comparison-status:has(+ y11n-image-compare:state(loading)) {
+y11n-image-compare[data-loading] + #comparison-status {
     display: block;
     position: absolute;
     z-index: 1;
@@ -688,7 +688,7 @@ input[type="range"].lightbox-range::-moz-range-thumb {
 
 /* During SVG load WebKit can report the placeholder's 800×600 layout
    as the intrinsic image size. Let both images load before sizing the stage. */
-#comparison-workspace y11n-image-compare[data-has-svg]:state(loading)::part(workspace) {
+#comparison-workspace y11n-image-compare[data-has-svg][data-loading]::part(workspace) {
     display: none;
 }
 
