@@ -114,13 +114,20 @@ func TestQuickPasteOpenBeyondNewestPage(t *testing.T) {
 			t.Fatalf("picker row %d: got %d, want %d", i, rows[i].ID, id)
 		}
 	}
+	if _, err := a.db.Exec("UPDATE clips SET is_archived=1 WHERE id<94"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := qpSearch(t, a, ""); len(rows) != 1 || rows[0].ID != 94 {
+		t.Fatalf("a short page must still exclude hidden and expired pins: %+v", rows)
+	}
 }
 
 func TestQuickPasteRevisionIndexes(t *testing.T) {
 	a := quickLibrary(t)
 	check := func() {
 		t.Helper()
-		if past := clipsColumnsReadPastBlob(t, a.db, "SELECT 1"+quickPasteRevisionSQL, 1, "h0", "text/plain", "f000", "f000"); len(past) != 0 {
+		large := QuickPasteClip{Size: 16 << 20}
+		if past := clipsColumnsReadPastBlob(t, a.db, "SELECT 1"+large.revisionSQL(), 1, "h0", "text/plain", "f000", "f000"); len(past) != 0 {
 			t.Errorf("checking revision reads past blob: %v", past)
 		}
 		if past := clipsColumnsReadPastBlob(t, a.db, recordQuickPasteSQL, 1, "h0"); len(past) != 0 {
@@ -130,6 +137,32 @@ func TestQuickPasteRevisionIndexes(t *testing.T) {
 	check()
 	seedAndAnalyze(t, a, []int64{createTestTag(t, a.db, "work", "#111111")})
 	check()
+	if _, err := a.db.Exec("UPDATE clips SET filename='same', content_type='text/plain'; ANALYZE"); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	small := QuickPasteClip{Size: 8}
+	if plan := listingPlan(t, a.db, "SELECT 1"+small.revisionSQL(), 1, "h0", "text/plain", "same", "same"); !strings.Contains(plan, "INTEGER PRIMARY KEY") {
+		t.Errorf("small clips should use a rowid seek even with repeated filenames:\n%s", plan)
+	}
+}
+
+func TestQuickPastePayloadRechecksSize(t *testing.T) {
+	a := quickLibrary(t)
+	qpInsert(t, a, "same", "text/plain", "other")
+	id := qpInsert(t, a, "same", "text/plain", "chosen")
+	clip := qpSearch(t, a, "")[0]
+	// Simulate growth with an unchanged hash to isolate the SQL size guard.
+	if _, err := a.db.Exec("UPDATE clips SET data=zeroblob(8192) WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int64{clip.Size, 8192} {
+		clip.Size = size
+		var data []byte
+		if err := clip.read(t.Context(), a.db, &data, 64); !errors.Is(err, ErrQuickPasteChanged) || data != nil {
+			t.Fatalf("displayed size %d: read %d bytes, err %v", size, len(data), err)
+		}
+	}
 }
 
 func TestQuickPasteUnnamedClips(t *testing.T) {
@@ -144,8 +177,11 @@ func TestQuickPasteUnnamedClips(t *testing.T) {
 		t.Fatal(rows)
 	}
 	for _, row := range rows {
-		if data, _, err := a.QuickPastePayload(t.Context(), row); err != nil || string(data) != "a" {
-			t.Fatalf("unnamed payload: %q, %v", data, err)
+		for _, size := range []int64{row.Size, sqlitePageBytes} {
+			row.Size = size
+			if data, _, err := a.QuickPastePayload(t.Context(), row); err != nil || string(data) != "a" {
+				t.Fatalf("unnamed payload: %q, %v", data, err)
+			}
 		}
 		if err := a.RecordQuickPaste(row); err != nil {
 			t.Fatal(err)

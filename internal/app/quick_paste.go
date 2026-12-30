@@ -43,8 +43,8 @@ var quickHiddenTags = `SELECT child.id FROM tags child JOIN tags root ON child.i
 var quickVisible = quickActive + ` AND c.id NOT IN (
 	SELECT ct.clip_id FROM clip_tags ct WHERE ct.tag_id IN (` + quickHiddenTags + `))`
 
-// For one selection or the nine slots, check only the candidate's tags
-// instead of collecting every hidden clip ID.
+// For a few candidates, check only their tags instead of collecting every
+// hidden clip ID.
 var quickVisibleByID = quickActive + ` AND NOT EXISTS (
 	SELECT 1 FROM clip_tags ct WHERE ct.clip_id=c.id AND ct.tag_id IN (` + quickHiddenTags + `))`
 
@@ -64,8 +64,13 @@ func quickPasteSQL(query string, indexed bool) (string, []any) {
 			SELECT c.id, c.created_at, ` + baseRank + ` AS base_rank
 			FROM clips c INDEXED BY ` + clipListingIndex + ` WHERE ` + quickVisible + `
 			ORDER BY c.created_at DESC, c.id DESC LIMIT ` + limit + `), `
-		where = `((` + baseRank + `, c.id) >= (SELECT base_rank, id FROM recent ORDER BY base_rank, id LIMIT 1)
-			OR c.id IN (SELECT clip_id FROM quick_paste)) AND ` + quickVisible
+		// A short page already contains every visible clip. In either
+		// case check candidates without rebuilding the hidden ID set.
+		where = `CASE WHEN (SELECT count(*) FROM recent) < ` + limit + `
+			THEN c.id IN (SELECT id FROM recent)
+			ELSE (` + baseRank + `, c.id) >= (SELECT base_rank, id FROM recent ORDER BY base_rank, id LIMIT 1)
+				OR c.id IN (SELECT clip_id FROM quick_paste)
+			END AND ` + quickVisibleByID
 		score = `(c.id = (SELECT id FROM recent ORDER BY created_at DESC, id DESC LIMIT 1))`
 		preview = clipPreviewExpr("src.")
 	} else {
@@ -141,12 +146,20 @@ type quickReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// Checking a displayed revision by rowid would walk the whole blob just to
-// read the columns after it. The filename index covers all of those columns.
-// The picker displays both NULL and empty filenames as the empty string.
-var quickPasteRevisionSQL = ` FROM clips c INDEXED BY ` + clipFilenameIndex + ` WHERE ` + quickVisibleByID + `
-	AND c.id=? AND coalesce(c.content_hash,'')=? AND c.content_type=?
-	AND (c.filename=? OR (c.filename IS NULL AND ?=''))`
+// A rowid seek avoids scanning all clips with the same filename and type.
+// For blobs at least one default SQLite page long, prefer the filename
+// index so reading metadata skips the blob's overflow chain. The displayed
+// size is only a plan hint. The payload read checks its own byte limit.
+func (clip QuickPasteClip) revisionSQL() string {
+	access := "NOT INDEXED"
+	if clip.Size >= sqlitePageBytes {
+		access = "INDEXED BY " + clipFilenameIndex
+	}
+	// The picker displays both NULL and empty filenames as the empty string.
+	return ` FROM clips c ` + access + ` WHERE ` + quickVisibleByID + `
+		AND c.id=? AND coalesce(c.content_hash,'')=? AND c.content_type=?
+		AND (c.filename=? OR (c.filename IS NULL AND ?=''))`
+}
 
 func (clip QuickPasteClip) read(ctx context.Context, db quickReader, data *[]byte, limit int) error {
 	cols, extra := "1", ""
@@ -158,7 +171,7 @@ func (clip QuickPasteClip) read(ctx context.Context, db quickReader, data *[]byt
 		args = append(args, limit)
 		dest = data
 	}
-	err := db.QueryRowContext(ctx, "SELECT "+cols+quickPasteRevisionSQL+extra, args...).Scan(dest)
+	err := db.QueryRowContext(ctx, "SELECT "+cols+clip.revisionSQL()+extra, args...).Scan(dest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrQuickPasteChanged
 	}

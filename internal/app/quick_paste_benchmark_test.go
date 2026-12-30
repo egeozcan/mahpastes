@@ -32,7 +32,7 @@ func BenchmarkQuickPaste(b *testing.B) {
 			}
 		}
 	})
-	file := QuickPasteClip{ID: 1, Name: "file-00001", Type: "video/mp4", Hash: "video"}
+	file := QuickPasteClip{ID: 1, Name: "file-00001", Type: "video/mp4", Hash: "video", Size: 16 << 20}
 	checkFile := func(b *testing.B) {
 		for b.Loop() {
 			if err := a.CheckQuickPaste(b.Context(), file); err != nil {
@@ -56,4 +56,39 @@ func BenchmarkQuickPaste(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.Run("CheckFileWithHiddenClips", checkFile)
+	b.Run("OpenWithHiddenClips", func(b *testing.B) {
+		for b.Loop() {
+			rows, err := a.QuickPasteSearch(b.Context(), "")
+			if err != nil || len(rows) != 1 || rows[0].ID != file.ID {
+				b.Fatalf("opening picker with hidden clips: %v, %v", rows, err)
+			}
+		}
+	})
+}
+
+func BenchmarkQuickPasteRepeatedName(b *testing.B) {
+	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
+	db, err := initDB()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 20000)
+		INSERT INTO clips(id, filename, content_type, data, content_hash)
+		SELECT i, 'note.txt', 'text/plain', CAST(printf('line %d',i) AS BLOB), printf('%064x',i) FROM n;
+		ANALYZE;`); err != nil {
+		b.Fatal(err)
+	}
+	a := &App{db: db}
+	rows, err := a.QuickPasteSearch(b.Context(), "")
+	if err != nil || len(rows) == 0 || rows[0].ID != 20000 {
+		b.Fatalf("opening picker: %v, %v", rows, err)
+	}
+	for b.Loop() {
+		data, _, err := a.QuickPastePayload(b.Context(), rows[0])
+		if err != nil || string(data) != "line 20000" {
+			b.Fatalf("reading repeated name: %q, %v", data, err)
+		}
+	}
 }
