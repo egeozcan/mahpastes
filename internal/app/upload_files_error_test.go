@@ -60,18 +60,21 @@ func TestUploadFilesReportsFilesItCouldNotStore(t *testing.T) {
 
 func TestUploadContentTypeDetection(t *testing.T) {
 	for _, tc := range []struct {
-		name, declared, body, want string
+		name, declared, body, wantSource, wantStored string
 	}{
-		{"json.txt", "text/plain", "\u2002{\"a\":true}\n", "application/json"},
-		{"scalar", "", " 42 ", "application/json"},
-		{"html", "", "\r\n<!DOCTYPE html><html>", "text/html"},
-		{"invalid.json", "text/plain", "{oops", "text/plain"},
-		{"raw.bin", "application/octet-stream", "42", "application/octet-stream"},
-		{"notes.md", "text/plain", "42", "text/markdown"},
+		{"json.txt", "text/plain", "\u2002{\"a\":true}\n", "text/plain", "application/json"},
+		{"scalar", "", " 42 ", "", "application/json"},
+		{"html", "", "\r\n<!DOCTYPE html><html>", "", "text/html"},
+		{"invalid.json", "text/plain", "{oops", "text/plain", "text/plain"},
+		{"raw.bin", "application/octet-stream", "42", "application/octet-stream", "application/octet-stream"},
+		{"notes.md", "text/plain", "42", "text/markdown", "text/markdown"},
 	} {
 		got := newClipUpload(tc.name, tc.declared, []byte(tc.body))
-		if got.contentType != tc.want || string(got.data) != tc.body {
-			t.Errorf("%s: got type %q, body %q, want %q and original body", tc.name, got.contentType, got.data, tc.want)
+		if stored := got.storedType(); stored != tc.wantStored || string(got.data) != tc.body {
+			t.Errorf("%s: got type %q, body %q, want %q and original body", tc.name, stored, got.data, tc.wantStored)
+		}
+		if got.sourceType != tc.wantSource {
+			t.Errorf("%s: source type %q, want %q", tc.name, got.sourceType, tc.wantSource)
 		}
 	}
 }

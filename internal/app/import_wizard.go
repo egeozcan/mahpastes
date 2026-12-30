@@ -849,8 +849,7 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 	// was made about something else — and with import+delete, destroy the
 	// replacement too.
 	name := filepath.Base(abs)
-	contentType := guessImportContentType(name)
-	file := newClipUpload(name, contentType, data)
+	file := newClipUpload(name, fileContentType(name), data)
 
 	if mark, ok := a.reviewedAs(session, d.RelPath); ok {
 		// Hash first: it is decisive where stat data is not, and the bytes are
@@ -916,7 +915,7 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 	// (auto-tagger among them) would never fire for wizard imports.
 	a.emitPluginEvent("clip:created", map[string]interface{}{
 		"id":           clipID,
-		"content_type": contentType,
+		"content_type": file.sourceType,
 		"filename":     name,
 	})
 

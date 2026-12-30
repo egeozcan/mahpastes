@@ -2032,16 +2032,24 @@ const clipTextGuardSQL = "(substr(content_type, 1, 6) = 'image/' OR octet_length
 // A clipUpload holds the actual bytes and their hash together. Only the Wails
 // boundary needs base64; local imports already have the bytes in memory.
 type clipUpload struct {
-	name, contentType, hash string
-	data                    []byte
+	name, sourceType, hash string
+	data                   []byte
 }
 
 func newClipUpload(name, contentType string, data []byte) clipUpload {
-	contentType = cliptype.PromoteMarkdown(name, contentType)
-	if contentType == "text/plain" || contentType == "" {
-		contentType = detectTextType(data, "text/plain")
+	return clipUpload{
+		name: name, sourceType: cliptype.PromoteMarkdown(name, contentType),
+		data: data, hash: computeContentHash(data),
 	}
-	return clipUpload{name: name, contentType: contentType, hash: computeContentHash(data), data: data}
+}
+
+// The wizard reports the reviewed source type to plugins. Only inspect the
+// bytes for a more specific text type when the clip is ready to store.
+func (file clipUpload) storedType() string {
+	if file.sourceType == "text/plain" || file.sourceType == "" {
+		return detectTextType(file.data, "text/plain")
+	}
+	return file.sourceType
 }
 
 // detectTextType inspects a view of the bytes. Unmarshalling into a
@@ -2070,7 +2078,7 @@ func (a *App) UploadFileAndGetID(file FileData) (int64, error) {
 // is also what publishes the clip to a share, as in UploadFiles.
 func (a *App) uploadFile(file clipUpload) (int64, error) {
 	result, err := a.db.Exec("INSERT INTO clips (content_type, data, filename, content_hash) VALUES (?, ?, ?, ?)",
-		file.contentType, file.data, file.name, file.hash)
+		file.storedType(), file.data, file.name, file.hash)
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert into db: %w", err)
 	}
@@ -2138,9 +2146,10 @@ func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int
 		}
 
 		clip := newClipUpload(file.Name, file.ContentType, data)
+		contentType := clip.storedType()
 		epoch := a.currentRestoreEpoch()
 		result, err := a.db.Exec("INSERT INTO clips (content_type, data, filename, expires_at, content_hash) VALUES (?, ?, ?, ?, ?)",
-			clip.contentType, clip.data, clip.name, expiresAt, clip.hash)
+			contentType, clip.data, clip.name, expiresAt, clip.hash)
 		if err != nil {
 			log.Printf("Failed to insert into db: %v\n", err)
 			fail(file.Name, err)
@@ -2165,7 +2174,7 @@ func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int
 		if a.pluginManager != nil {
 			a.emitPluginEvent("clip:created", map[string]interface{}{
 				"id":           clipID,
-				"content_type": clip.contentType,
+				"content_type": contentType,
 				"filename":     clip.name,
 			})
 		}
