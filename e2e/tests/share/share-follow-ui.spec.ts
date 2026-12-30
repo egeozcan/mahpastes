@@ -172,6 +172,34 @@ test.describe('Share - Follow UI (mocked backend)', () => {
     expect(args.s).toBe(FAKE_LINK_A);
   });
 
+  test('followShare retries an unreachable publisher before subscribing normally', async ({ app }) => {
+    await app.page.evaluate(() => {
+      const w = window as any;
+      const svc = w.go.main.ShareService;
+      const calls: string[][] = [];
+      w.__testFollowCalls = calls;
+      document.getElementById('follow-share-retry-btn')!.addEventListener('click', () => {
+        calls.push(['Retry']);
+      }, { capture: true, once: true });
+      svc.TestFollowConnection = async (link: string) => {
+        calls.push(['probe', link]);
+        if (calls.length === 1) throw new Error('initial dial: dht find peer: no peers');
+      };
+      svc.Follow = async (link: string, tag: string) => {
+        calls.push(['Follow', link, tag]);
+      };
+      svc.FollowWithoutDial = async () => { calls.push(['FollowWithoutDial']); };
+    });
+
+    await app.followShare(FAKE_LINK_A, 'shared/inbox');
+    expect(await app.page.evaluate(() => (window as any).__testFollowCalls)).toEqual([
+      ['probe', FAKE_LINK_A],
+      ['Retry'],
+      ['probe', FAKE_LINK_A],
+      ['Follow', FAKE_LINK_A, 'shared/inbox'],
+    ]);
+  });
+
   test('autocomplete shows existing tags and a Create-new row', async ({ app }) => {
     // Seed an existing tag before opening the modal so GetTags() returns it.
     await app.createTag('shared/from-alice');
