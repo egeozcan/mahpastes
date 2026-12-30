@@ -1469,7 +1469,7 @@ func (a *App) GetHiddenClipInfo(archived bool, tagIDs []int64, hiddenTagIDs []in
 // and unary + keep the name lookup on each clip's own memberships instead
 // of probing every hidden tag for every matching clip.
 func (scope clipFilterScope) hiddenClipInfoQuery(archived bool) (string, []any) {
-	hiddenIDs, _ := json.Marshal(scope.effectiveHidden)
+	hiddenIDs := tagFilterJSON(scope.effectiveHidden)
 	scope.effectiveHidden = nil // apply this set as a requirement below
 	conditions, args := scope.conditions(archived)
 	query := `
@@ -1484,7 +1484,7 @@ func (scope clipFilterScope) hiddenClipInfoQuery(archived bool) (string, []any) 
 		LEFT JOIN tags t ON t.id = ct.tag_id
 		WHERE +ct.tag_id IN (SELECT id FROM hidden_tags)
 		ORDER BY t.name`
-	return query, append([]any{string(hiddenIDs)}, args...)
+	return query, append([]any{hiddenIDs}, args...)
 }
 
 // clipFilterScope is the resolved tag scope of a clip query: which tags satisfy
@@ -1519,6 +1519,13 @@ type clipTagFilters struct {
 	direct         bool // Match active tags exactly. Hidden tags always include descendants.
 }
 
+// Bind one list of tag IDs or a list of groups to SQLite's json_each.
+// Flat and nested int64 slices contain only values JSON can encode.
+func tagFilterJSON[T int64 | []int64](ids []T) string {
+	data, _ := json.Marshal(ids)
+	return string(data)
+}
+
 // Repeated tag IDs can come from repeated query parameters. Keep the first
 // occurrence of each without changing a caller's slice.
 func uniqueTagIDs(ids []int64) []int64 {
@@ -1544,15 +1551,13 @@ func (a *App) clipFilterTags(ctx context.Context, filters clipTagFilters) (map[i
 	if len(expand) == 0 {
 		return nil, nil, nil
 	}
-	ids, _ := json.Marshal(expand)
-	expandIDs := string(ids)
+	expandIDs := tagFilterJSON(expand)
 	needNames := len(filters.active) > 0 && len(filters.hidden) > 0
 	var rootIDsForNames any
 	if needNames {
 		rootIDsForNames = expandIDs
 		if filters.direct {
-			roots, _ := json.Marshal(slices.Concat(filters.hidden, filters.active))
-			rootIDsForNames = string(roots)
+			rootIDsForNames = tagFilterJSON(slices.Concat(filters.hidden, filters.active))
 		}
 	}
 	rows, err := a.db.QueryContext(ctx, clipFilterTagsSQL, rootIDsForNames, needNames, expandIDs)
@@ -1589,6 +1594,7 @@ func (a *App) clipFilterTags(ctx context.Context, filters clipTagFilters) (map[i
 func (a *App) buildClipFilterScope(ctx context.Context, filters clipTagFilters) (clipFilterScope, error) {
 	var scope clipFilterScope
 	filters.active = uniqueTagIDs(filters.active)
+	filters.hidden = uniqueTagIDs(filters.hidden)
 	subtrees, names, err := a.clipFilterTags(ctx, filters)
 	if err != nil {
 		return scope, err
@@ -1654,8 +1660,7 @@ func (scope clipFilterScope) conditions(archived bool) ([]string, []any) {
 			args = append(args, ids[0])
 		} else {
 			query = "SELECT ct.clip_id FROM json_each(?) t CROSS JOIN clip_tags ct ON ct.tag_id = t.value"
-			group, _ := json.Marshal(ids)
-			args = append(args, string(group))
+			args = append(args, tagFilterJSON(ids))
 		}
 		conds = append(conds, "c.id "+op+" ("+query+")")
 	}
@@ -1670,14 +1675,13 @@ func (scope clipFilterScope) conditions(archived bool) ([]string, []any) {
 	} else {
 		// Count distinct groups because one tag can satisfy multiple
 		// filters and multiple tags can satisfy the same filter.
-		groups, _ := json.Marshal(scope.filterGroups)
 		conds = append(conds, `c.id IN (
 			SELECT ct.clip_id FROM json_each(?) g
 			CROSS JOIN json_each(g.value) t
 			CROSS JOIN clip_tags ct ON ct.tag_id = t.value
 			GROUP BY ct.clip_id HAVING COUNT(DISTINCT g.key) = ?
 		)`)
-		args = append(args, string(groups), len(scope.filterGroups))
+		args = append(args, tagFilterJSON(scope.filterGroups), len(scope.filterGroups))
 	}
 	if len(scope.effectiveHidden) > 0 {
 		addGroup(scope.effectiveHidden, "NOT IN")
