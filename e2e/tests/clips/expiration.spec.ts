@@ -43,7 +43,9 @@ test.describe('Clip Expiration', () => {
       await app.uploadFile(imagePath);
       const filename = path.basename(imagePath);
 
+      // The async expiry update closes open menus. Wait for the badge before reopening.
       await app.setExpirationViaMenu(filename, '15m');
+      await app.expectClipHasExpirationBadge(filename);
 
       const clip = await app.getClipByFilename(filename);
       await clip.hover();
