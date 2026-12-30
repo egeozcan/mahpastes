@@ -556,7 +556,7 @@ Tags form hierarchical trees using `/` as separator (e.g., `work/client1/project
 
 **Subtree matching**: never `name LIKE parent || '/%'` — SQLite's LIKE folds ASCII case and reads `_`/`%` in the parent as wildcards, so renames, merges, filters and tag-scoped API keys on `my_tag` also reached `my-tag/…` and `MY_TAG/…`. Use `underTagSQL(col)` (bind the parent path twice) or `underTagColSQL` (`tag_hierarchy.go`). `UpdateTag` refuses to move a tag into its own subtree, and tag names must be valid UTF-8 without control characters (`checkTagNameText`) — SQLite's `length`/`substr` stop at NUL.
 
-**Hierarchical filtering** in normal mode expands `a` to include `a/b`, `a/b/c` and all other descendants. `clipFilterTags` resolves the active and hidden subtrees together for `buildClipFilterScope`. Multiple active filters use AND logic. Direct filters match only their own IDs.
+**Hierarchical filtering** in normal mode expands `a` to include `a/b`, `a/b/c` and all other descendants. `clipFilterTags` resolves the active and hidden subtrees together for `buildClipFilterScope`. Multiple active filters use AND logic. Direct filters match only their own IDs. Each expanded subtree uses one bound parameter. For many active filters, `clipFilterScope.conditions` counts distinct matching filter groups per clip to stay within SQLite's expression depth limit. A single tag may satisfy both a parent and a child filter.
 
 **Folder mode**: Shows clips only at their exact tag level. `GetFolderClips` excludes descendants; `GetUntaggedClips` shows only clips with zero tags at root. The folder mode toggle uses the same `bg-stone-800` active style as the archive toggle.
 
