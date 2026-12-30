@@ -15,14 +15,7 @@ async function seedTextClips(app: any, names: string[], autoTagID = 0): Promise<
     // @ts-ignore - Wails runtime
     await window.go.main.App.UploadFiles(files, 0, autoTagID);
   }, { names, autoTagID });
-  await reload(app);
-}
-
-async function reload(app: any): Promise<void> {
-  await app.page.evaluate(async () => {
-    // @ts-ignore
-    await loadClips();
-  });
+  await app.refreshClips();
 }
 
 async function markCards(app: any): Promise<void> {
@@ -99,7 +92,7 @@ test.describe('Gallery in-place patches', () => {
     expect(await markedNames(app)).toEqual(['ren-a.txt', 'ren-c.txt', 'ren-renamed.txt']);
 
     // The listing agrees after a real reload, which still reuses the cards.
-    await reload(app);
+    await app.refreshClips();
     await app.expectClipVisible('ren-renamed.txt');
     expect(await markedNames(app)).toEqual(['ren-a.txt', 'ren-c.txt', 'ren-renamed.txt']);
   });
@@ -195,7 +188,7 @@ test.describe('Gallery in-place patches', () => {
     await expect(card).toHaveAttribute('data-expires-at', stored);
 
     await markCards(app);
-    await reload(app);
+    await app.refreshClips();
     expect(await markedNames(app)).toEqual(['expr-a.txt', 'expr-b.txt']);
   });
 
@@ -292,15 +285,15 @@ test.describe('Gallery in-place patches', () => {
       // @ts-ignore
       await window.go.main.App.UploadFiles(files.map(f => ({ ...f, content_type: 'image/png' })), 0, 0);
     }, files);
-    await reload(app);
+    await app.refreshClips();
     const img = app.page.locator(selectors.gallery.clipCardByName('img-a.png')).locator('img[data-thumbnail="true"]');
     await expect(img).toHaveAttribute('src', /.+/);
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
     const src = await img.getAttribute('src');
     await img.evaluate((el: any) => { el.__imgMark = true; });
 
-    await reload(app);
-    await reload(app);
+    await app.refreshClips();
+    await app.refreshClips();
     expect(await img.evaluate((el: any) => !!el.__imgMark)).toBe(true);
     await expect(img).toHaveAttribute('src', src!);
   });
@@ -311,7 +304,7 @@ test.describe('Gallery in-place patches', () => {
     await markCards(app);
     await app.page.locator(selectors.gallery.clipCardByName('fail-a.txt')).evaluate((el: any) => { el._mediaFailed = true; });
 
-    await reload(app);
+    await app.refreshClips();
     expect(await markedNames(app)).toEqual(['fail-b.txt']);
   });
 
@@ -361,7 +354,7 @@ test.describe('Gallery in-place patches', () => {
       // @ts-ignore
       await window.go.main.App.RenameClip(clip.id, 're-b2.txt');
     });
-    await reload(app);
+    await app.refreshClips();
 
     await app.expectClipVisible('re-b2.txt');
     expect(await markedNames(app)).toEqual(['re-a.txt', 're-c.txt']);
@@ -373,7 +366,7 @@ test.describe('Gallery in-place patches', () => {
       // @ts-ignore
       selectedIds.clear();
     });
-    await reload(app);
+    await app.refreshClips();
     await expect(app.page.locator(selectors.gallery.clipCardByName('re-a.txt')).locator('.clip-checkbox')).not.toBeChecked();
   });
 });

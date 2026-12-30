@@ -186,13 +186,8 @@ export class AppHelper {
   }
 
   async refreshClips(): Promise<void> {
-    // Refresh the gallery from the database without a full page reload.
-    // Uses loadClips() to re-render the gallery from backend data.
-    await this.page.evaluate(async () => {
-      // @ts-ignore
-      if (typeof loadClips === 'function') await loadClips();
-    });
-    await this.page.waitForFunction(() => (window as any).__appReady === true, { timeout: 10000 });
+    // A superseded load resolves before its replacement renders the cards.
+    await this.withGalleryRender(() => this.page.evaluate(() => window.loadClips()));
   }
 
   /**
