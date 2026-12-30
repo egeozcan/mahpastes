@@ -148,7 +148,7 @@ type quickReader interface {
 
 // Seek the displayed hash and ID together. The covering index supplies
 // the revision fields even if the blob grew since the picker opened.
-func (clip QuickPasteClip) revisionSQL() string {
+func (clip QuickPasteClip) revisionQuery(withData bool, limit int) (string, []any) {
 	const indexed = "clips c INDEXED BY " + clipHashIndex
 	from := indexed + " WHERE c.content_hash=?"
 	if clip.Hash == "" {
@@ -156,20 +156,24 @@ func (clip QuickPasteClip) revisionSQL() string {
 		// Seek both keys. An OR here can scan the index after ANALYZE.
 		from = "(SELECT ? AS hash UNION ALL SELECT NULL) h CROSS JOIN " + indexed + " WHERE c.content_hash IS h.hash"
 	}
-	return " FROM " + from + ` AND c.id=? AND coalesce(c.filename,'')=? AND c.content_type=? AND ` + quickVisibleByID
+	cols, extra := "1", ""
+	args := []any{clip.Hash, clip.ID, clip.Name, clip.Type}
+	if withData {
+		cols, extra = "c.data", " AND octet_length(c.data)<=?"
+		args = append(args, limit)
+	}
+	return "SELECT " + cols + " FROM " + from +
+		` AND c.id=? AND coalesce(c.filename,'')=? AND c.content_type=? AND ` + quickVisibleByID + extra, args
 }
 
 func (clip QuickPasteClip) read(ctx context.Context, db quickReader, data *[]byte, limit int) error {
-	cols, extra := "1", ""
 	var ok int
 	var dest any = &ok
-	args := []any{clip.Hash, clip.ID, clip.Name, clip.Type}
 	if data != nil {
-		cols, extra = "c.data", " AND octet_length(c.data)<=?"
-		args = append(args, limit)
 		dest = data
 	}
-	err := db.QueryRowContext(ctx, "SELECT "+cols+clip.revisionSQL()+extra, args...).Scan(dest)
+	query, args := clip.revisionQuery(data != nil, limit)
+	err := db.QueryRowContext(ctx, query, args...).Scan(dest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrQuickPasteChanged
 	}

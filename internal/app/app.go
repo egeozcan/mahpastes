@@ -1525,6 +1525,23 @@ type clipTagFilters struct {
 	direct         bool // Match active tags exactly. Hidden tags always include descendants.
 }
 
+// Repeated tag IDs can come from repeated query parameters. Keep the first
+// occurrence of each without changing a caller's slice.
+func uniqueTagIDs(ids []int64) []int64 {
+	if len(ids) < 2 {
+		return ids
+	}
+	seen := make(map[int64]bool, len(ids))
+	unique := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	return unique
+}
+
 func (a *App) clipFilterTags(ctx context.Context, filters clipTagFilters) (map[int64][]int64, map[int64]string, error) {
 	expand := filters.hidden
 	if !filters.direct && len(filters.active) > 0 {
@@ -1536,15 +1553,15 @@ func (a *App) clipFilterTags(ctx context.Context, filters clipTagFilters) (map[i
 	ids, _ := json.Marshal(expand)
 	expandIDs := string(ids)
 	needNames := len(filters.active) > 0 && len(filters.hidden) > 0
-	var rootNames any
+	var rootIDsForNames any
 	if needNames {
-		rootNames = expandIDs
+		rootIDsForNames = expandIDs
 		if filters.direct {
 			roots, _ := json.Marshal(slices.Concat(filters.hidden, filters.active))
-			rootNames = string(roots)
+			rootIDsForNames = string(roots)
 		}
 	}
-	rows, err := a.db.QueryContext(ctx, clipFilterTagsSQL, rootNames, needNames, expandIDs)
+	rows, err := a.db.QueryContext(ctx, clipFilterTagsSQL, rootIDsForNames, needNames, expandIDs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to query tag filters: %w", err)
 	}
@@ -1577,6 +1594,7 @@ func (a *App) clipFilterTags(ctx context.Context, filters clipTagFilters) (map[i
 // counter so the "N hidden" note can never disagree with the list it sits under.
 func (a *App) buildClipFilterScope(ctx context.Context, filters clipTagFilters) (clipFilterScope, error) {
 	var scope clipFilterScope
+	filters.active = uniqueTagIDs(filters.active)
 	subtrees, names, err := a.clipFilterTags(ctx, filters)
 	if err != nil {
 		return scope, err
@@ -3921,15 +3939,10 @@ func (a *App) getDescendantClipCounts(tagIDs []int64, archived bool) (map[int64]
 	if archived {
 		archivedInt = 1
 	}
-	counts := make(map[int64]int, len(tagIDs))
-	seen := make(map[int64]bool, len(tagIDs))
-	unique := make([]int64, 0, len(tagIDs))
-	for _, id := range tagIDs {
-		if !seen[id] {
-			seen[id] = true
-			unique = append(unique, id)
-			counts[id] = 0
-		}
+	unique := uniqueTagIDs(tagIDs)
+	counts := make(map[int64]int, len(unique))
+	for _, id := range unique {
+		counts[id] = 0
 	}
 	for start := 0; start < len(unique); start += descendantClipCountsChunk {
 		chunk := unique[start:min(start+descendantClipCountsChunk, len(unique))]

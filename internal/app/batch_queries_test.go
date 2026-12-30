@@ -171,6 +171,24 @@ func TestFolderPageExpandsDescendantsOnce(t *testing.T) {
 	}
 }
 
+func TestRepeatedActiveTagsUseOneGroupPerID(t *testing.T) {
+	a := recordingLibrary(t)
+	// Repeated query parameters must not grow the AND expression past
+	// SQLite's depth limit. Only clip 500 belongs to both tags.
+	var ids []int64
+	for range 600 {
+		ids = append(ids, 1, 2)
+	}
+	page, err := a.ListClipsPage(ClipListRequest{TagIDs: ids})
+	if err != nil || page.Total != 1 || len(page.Clips) != 1 || page.Clips[0].ID != 500 {
+		t.Fatalf("repeated filters: %+v, %v", page, err)
+	}
+	direct, err := a.GetClipsDirect(false, ids, nil, "", "")
+	if err != nil || len(direct) != 1 || direct[0].ID != 500 {
+		t.Fatalf("repeated direct filters: %+v, %v", direct, err)
+	}
+}
+
 // Ancestors of the active tag are revealed, but its siblings and other
 // hidden trees still hide clips. Direct filters reveal only the exact tag
 // and its ancestors. Include overlapping trees and legacy multi-level tags.

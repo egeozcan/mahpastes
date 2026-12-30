@@ -142,7 +142,8 @@ func (a *App) UploadFileAndGetID(file FileData) (int64, error)
 
 **Returns:** The ID of the created clip.
 
-Used internally by watch folder imports.
+This binding decodes the base64 data in `FileData`. The import wizard and watched
+folders pass file bytes directly to the same internal insertion helper.
 
 ---
 
@@ -1823,7 +1824,9 @@ EventsOn('watch:error', (data) => {
 
 ### clip:duplicate
 
-Emitted when a newly uploaded clip is a duplicate of an existing clip (same content hash). Fired from both `UploadFileAndGetID` and `UploadFiles`.
+Emitted when a new clip shares its content hash with an existing clip.
+`UploadFiles`, `UploadFileAndGetID`, wizard imports and watched folders all
+use the same duplicate check.
 
 ```go
 runtime.EventsEmit(ctx, "clip:duplicate", map[string]interface{}{

@@ -136,9 +136,11 @@ func TestQuickPasteRevisionIndexes(t *testing.T) {
 	check := func() {
 		t.Helper()
 		for _, hash := range []string{"h0", ""} {
-			clip := QuickPasteClip{Hash: hash}
-			checkQuery("SELECT 1"+clip.revisionSQL(), hash, 1, "same", "text/plain")
-			checkQuery("SELECT c.data"+clip.revisionSQL()+" AND octet_length(c.data)<=?", hash, 1, "same", "text/plain", 8192)
+			clip := QuickPasteClip{ID: 1, Hash: hash, Name: "same", Type: "text/plain"}
+			for _, withData := range []bool{false, true} {
+				query, args := clip.revisionQuery(withData, 8192)
+				checkQuery(query, args...)
+			}
 		}
 		checkQuery(recordQuickPasteSQL, 1, "h0")
 	}
