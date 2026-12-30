@@ -118,14 +118,23 @@ func TestGalleryTagAccessPaths(t *testing.T) {
 	if !strings.Contains(plan, "name>? AND name<?") {
 		t.Errorf("expected an indexed range for each subtree:\n%s", plan)
 	}
-	scope, err := a.buildClipFilterScope(t.Context(), clipTagFilters{active: []int64{ids["work"]}, hidden: []int64{ids["hidden"]}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := scope.listQuery(false, "", "", nil, false)
-	plan = listingPlan(t, db, countClipsSQL(q.where), q.args...)
-	if strings.Count(plan, "idx_clip_tags_tag") < 2 || strings.Contains(plan, "CORRELATED") {
-		t.Errorf("expected tag-first lookups for both filters:\n%s", plan)
+	// Both a single expanded filter and a large intersection should look
+	// up memberships by tag, as should the hidden subtree in either case.
+	for _, n := range []int{1, 1200} {
+		active := make([]int64, n)
+		active[0] = ids["work"]
+		for i := 1; i < n; i++ {
+			active[i] = int64(i + 10)
+		}
+		scope, err := a.buildClipFilterScope(t.Context(), clipTagFilters{active: active, hidden: []int64{ids["hidden"]}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := scope.listQuery(false, "", "", nil, false)
+		plan = listingPlan(t, db, countClipsSQL(q.where), q.args...)
+		if strings.Count(plan, "idx_clip_tags_tag") < 2 || strings.Contains(plan, "CORRELATED") {
+			t.Errorf("%d active tags: expected tag-first lookups for both filters:\n%s", n, plan)
+		}
 	}
 	plan = listingPlan(t, db, descendantClipCountsSQL(2), ids["work"], ids["hidden"], 0)
 	if !strings.Contains(plan, "idx_clip_tags_tag") || !strings.Contains(plan, "name>? AND name<?") {

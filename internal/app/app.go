@@ -1487,17 +1487,11 @@ func (scope clipFilterScope) hiddenClipInfoQuery(archived bool) (string, []any) 
 	return query, append([]any{string(hiddenIDs)}, args...)
 }
 
-// tagFilterGroup is one active tag filter, expanded to the tag IDs that satisfy
-// it. A clip must match every group (AND across groups, OR within a group).
-type tagFilterGroup struct {
-	ids []int64
-}
-
 // clipFilterScope is the resolved tag scope of a clip query: which tags satisfy
 // each active filter, and which hidden tags still apply once the filters have
 // revealed their own subtree and ancestors.
 type clipFilterScope struct {
-	filterGroups    []tagFilterGroup
+	filterGroups    [][]int64 // AND across filters, OR within each expanded subtree
 	effectiveHidden []int64
 }
 
@@ -1505,7 +1499,7 @@ type clipFilterScope struct {
 // of them as a hidden tag would repeat deeper IDs once per ancestor.
 func folderClipScope(id int64, descendants []int64) clipFilterScope {
 	return clipFilterScope{
-		filterGroups:    []tagFilterGroup{{ids: []int64{id}}},
+		filterGroups:    [][]int64{{id}},
 		effectiveHidden: descendants,
 	}
 }
@@ -1607,7 +1601,7 @@ func (a *App) buildClipFilterScope(ctx context.Context, filters clipTagFilters) 
 		if filters.direct {
 			ids = []int64{id}
 		}
-		scope.filterGroups = append(scope.filterGroups, tagFilterGroup{ids: ids})
+		scope.filterGroups = append(scope.filterGroups, ids)
 		if len(filters.hidden) > 0 {
 			for _, visible := range ids {
 				revealed[visible] = true
@@ -1647,20 +1641,43 @@ type clipListQuery struct {
 }
 
 // Build each group's clip IDs once using the (tag_id, clip_id) index.
-// A correlated EXISTS instead probes every tag in the group for every
-// clip. clip_tags.clip_id is NOT NULL, so NOT IN is safe here.
+// CROSS JOIN keeps the tag IDs on the outside of that lookup. Bind each
+// subtree as one value so its size can't exhaust SQLite's variable limit.
+// clip_tags.clip_id is NOT NULL, so NOT IN is safe here.
 func (scope clipFilterScope) conditions(archived bool) ([]string, []any) {
 	conds := []string{"c.is_archived = ?", "(c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)"}
 	args := []any{archived}
 	addGroup := func(ids []int64, op string) {
-		in := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-		conds = append(conds, "c.id "+op+" (SELECT clip_id FROM clip_tags WHERE tag_id IN ("+in+"))")
-		for _, id := range ids {
-			args = append(args, id)
+		var query string
+		if len(ids) == 1 {
+			query = "SELECT clip_id FROM clip_tags WHERE tag_id = ?"
+			args = append(args, ids[0])
+		} else {
+			query = "SELECT ct.clip_id FROM json_each(?) t CROSS JOIN clip_tags ct ON ct.tag_id = t.value"
+			group, _ := json.Marshal(ids)
+			args = append(args, string(group))
 		}
+		conds = append(conds, "c.id "+op+" ("+query+")")
 	}
-	for _, group := range scope.filterGroups {
-		addGroup(group.ids, "IN")
+	// Separate lookups avoid sorting memberships for common, dense tags.
+	// Beyond a few dozen groups the AND chain gets expensive to prepare
+	// and eventually hits SQLite's expression depth limit.
+	const maxSeparateTagGroups = 32
+	if len(scope.filterGroups) <= maxSeparateTagGroups {
+		for _, group := range scope.filterGroups {
+			addGroup(group, "IN")
+		}
+	} else {
+		// Count distinct groups because one tag can satisfy multiple
+		// filters and multiple tags can satisfy the same filter.
+		groups, _ := json.Marshal(scope.filterGroups)
+		conds = append(conds, `c.id IN (
+			SELECT ct.clip_id FROM json_each(?) g
+			CROSS JOIN json_each(g.value) t
+			CROSS JOIN clip_tags ct ON ct.tag_id = t.value
+			GROUP BY ct.clip_id HAVING COUNT(DISTINCT g.key) = ?
+		)`)
+		args = append(args, string(groups), len(scope.filterGroups))
 	}
 	if len(scope.effectiveHidden) > 0 {
 		addGroup(scope.effectiveHidden, "NOT IN")

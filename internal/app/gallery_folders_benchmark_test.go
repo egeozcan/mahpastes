@@ -76,4 +76,26 @@ func BenchmarkGalleryFolders(b *testing.B) {
 			}
 		}
 	})
+	// Each of 500 independent tags belongs to two clips. Only clip 1
+	// matches them all. Direct filtering isolates the intersection from
+	// subtree expansion.
+	if _, err := db.Exec(`
+		INSERT INTO tags(id, name, color)
+		SELECT id+1002, 'tag-'||id, '#012345' FROM tags WHERE id <= 500;
+		INSERT INTO clip_tags SELECT id-1001, id FROM tags WHERE id > 1002;
+		INSERT INTO clip_tags SELECT 1, id FROM tags WHERE id > 1002;`); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("ManyActiveTags", func(b *testing.B) {
+		ids := make([]int64, 500)
+		for i := range ids {
+			ids[i] = int64(i + 1003)
+		}
+		for b.Loop() {
+			clips, err := a.GetClipsDirect(false, ids, nil, "", "")
+			if err != nil || len(clips) != 1 || clips[0].ID != 1 {
+				b.Fatalf("got %d clips, want only clip 1: %v", len(clips), err)
+			}
+		}
+	})
 }
