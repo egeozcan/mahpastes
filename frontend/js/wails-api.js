@@ -66,10 +66,7 @@ async function fetchClipPages(request, want, gen) {
 // The gallery's footer count: clip cards only (folder cards are not clips),
 // "50 of 120 clips" while more pages exist, and the visible subset while the
 // plain search filter is hiding cards.
-function renderGalleryCount() {
-    const cards = Array.from(gallery.querySelectorAll(':scope > li[data-id]'));
-    const loaded = cards.length;
-    const visible = cards.filter(c => c.style.display !== 'none').length;
+function renderGalleryCount(loaded, visible) {
     const filtering = visible !== loaded;
     if (filtering) {
         updateClipCount(visible, _galleryView.hasMore ? null : loaded, { filtering: true, loaded });
@@ -130,17 +127,15 @@ function hideGalleryStatus() {
 // not mean the clip is not in the library. The element is shared with the
 // empty and error states; this only ever replaces or clears its own message
 // (data-search-miss), never theirs.
-function renderSearchMiss(query) {
+function renderSearchMiss(query, loaded, allHidden) {
     const el = document.getElementById('gallery-status');
     if (!el) return;
     const own = el.dataset.searchMiss === 'true';
     if (!query && !own) return;
-    const cards = Array.from(gallery.querySelectorAll(':scope > li'));
     // A deep search that is on but has not rendered yet will answer for the
     // whole library: until it does, the loaded cards say nothing.
     const deepPending = typeof isDeepSearchActive === 'function' && isDeepSearchActive();
-    const miss = !!query && !galleryIsSearchResults() && !deepPending && cards.length > 0 &&
-        cards.every(c => c.style.display === 'none');
+    const miss = !!query && !galleryIsSearchResults() && !deepPending && allHidden;
     if (!miss) {
         if (own) hideGalleryStatus();
         return;
@@ -148,7 +143,6 @@ function renderSearchMiss(query) {
     if (!own && !el.classList.contains('hidden')) return;
     let message = `No clips match "${query}".`;
     if (_galleryView.hasMore) {
-        const loaded = cards.filter(c => c.dataset.id).length;
         const total = _galleryView.total;
         message = `No match for "${query}" in the ${loaded} of ${total} clips loaded. Load more to look further`;
         message += isFolderMode() ? '.' : ', or turn on a search option to search the whole library.';
@@ -625,26 +619,33 @@ function afterGalleryPatch() {
     window.__galleryRenderSeq = (window.__galleryRenderSeq || 0) + 1;
 }
 
-// Take one clip's card out of the gallery (deleted, or archived/restored out
-// of the view). The listing shrank by one, so the loaded/total counts both
-// drop and "Load more" keeps its offset. A card that had focus hands it to
-// the card now at its position.
+// Take one deleted or archived/restored clip out of the gallery.
 function removeClipCardInPlace(id) {
-    if (!galleryPatchable()) return false;
     const card = galleryClipCard(id);
-    if (!card) return false;
-    if ((Number(card._clip.duplicate_count) || 0) > 0) return false;
-    const remaining = Array.from(gallery.querySelectorAll(':scope > li')).filter(el => el.style.display !== 'none');
-    const index = remaining.indexOf(card);
-    const active = document.activeElement;
-    const hadFocus = !!active && card.contains(active);
+    return !!card && removeClipCardsInPlace([card]);
+}
 
-    card.remove();
-    forgetCardMedia(card);
-    renderedClipsById.delete(Number(id));
-    selectedIds.delete(Number(id));
-    _galleryView.loaded = Math.max(0, _galleryView.loaded - 1);
-    _galleryView.total = Math.max(0, _galleryView.total - 1);
+// Cards arrive in gallery order. Validate the whole batch before touching
+// the DOM, then recount, update the lightbox and re-index the grid once.
+function removeClipCardsInPlace(cards) {
+    if (!galleryPatchable() || cards.some(card => !card._clip || Number(card._clip.duplicate_count) > 0)) return false;
+    const active = document.activeElement;
+    let focusIndex = -1;
+    for (const card of cards) {
+        if (active && card.contains(active)) {
+            // Earlier removals have already shifted the focused card to
+            // the position its next surviving neighbour will occupy.
+            focusIndex = Array.from(gallery.querySelectorAll(':scope > li'))
+                .filter(el => el.style.display !== 'none').indexOf(card);
+        }
+        const id = Number(card.dataset.id);
+        card.remove();
+        forgetCardMedia(card);
+        renderedClipsById.delete(id);
+        selectedIds.delete(id);
+    }
+    _galleryView.loaded = Math.max(0, _galleryView.loaded - cards.length);
+    _galleryView.total = Math.max(0, _galleryView.total - cards.length);
 
     // The last loaded card went while more pages remain: show the next one.
     if (!gallery.querySelector(':scope > li[data-id]') && _galleryView.hasMore) {
@@ -652,7 +653,7 @@ function removeClipCardInPlace(id) {
         return true;
     }
     afterGalleryPatch();
-    if (hadFocus && index >= 0) focusGalleryItem(index);
+    if (focusIndex >= 0) focusGalleryItem(focusIndex);
     return true;
 }
 
@@ -756,16 +757,13 @@ async function refocusGallery() {
         .filter(card => {
             const at = Date.parse(card.dataset.expiresAt);
             return Number.isFinite(at) && at <= now;
-        })
-        .map(card => Number(card.dataset.id));
-    for (const id of expired) {
-        // Removing the last loaded card starts a reload of the next page.
-        if (_clipLoadInFlight) return 'reload';
-        if (!removeClipCardInPlace(id)) {
-            loadClips();
-            return 'reload';
-        }
+        });
+    if (expired.length && !removeClipCardsInPlace(expired)) {
+        loadClips();
+        return 'reload';
     }
+    // Removing the last loaded card can start a reload of the next page.
+    if (_clipLoadInFlight) return 'reload';
     // The cards that survive still count down: their badges were rendered
     // when the listing was, so a window hidden for five minutes would come
     // back still reading 'Temp · 10m'. A reload re-renders them itself.

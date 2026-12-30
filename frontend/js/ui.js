@@ -254,6 +254,12 @@ function getVisibleMediaClips() {
     return media;
 }
 
+// Opening the viewer reads the current list. While it is closed, avoid
+// forcing layout to measure every media card on each search keystroke.
+function updateLightboxClips() {
+    if (window.LightboxController?.isOpen()) window.LightboxController.setClips(getVisibleMediaClips());
+}
+
 // Track last checked checkbox for shift-click range selection
 let lastCheckedCheckbox = null;
 
@@ -1576,7 +1582,7 @@ async function createClipCard(clip, options = {}) {
 
     if (options.prepend) {
         gallery.prepend(card);
-        window.LightboxController?.setClips(getVisibleMediaClips());
+        updateLightboxClips();
         if (window.__galleryRover) window.__galleryRover.update();
     } else {
         // Batch renders (loadClips, loadMoreClips) update the rover once when
@@ -2264,22 +2270,26 @@ function setGalleryShowsSearchResults(value) { galleryShowsSearchResults = value
 function galleryIsSearchResults() { return galleryShowsSearchResults; }
 
 function applySearchFilter() {
-    const query = searchInput.value.trim().toLowerCase();
+    const rawQuery = searchInput.value.trim();
+    const query = galleryShowsSearchResults ? '' : rawQuery.toLowerCase();
     const cards = gallery.querySelectorAll(':scope > li');
+    let loaded = 0;
+    let visibleClips = 0;
+    let allHidden = cards.length > 0;
     let deselected = false;
     cards.forEach(card => {
-        if (!query || galleryShowsSearchResults) {
-            card.style.display = '';
-            return;
-        }
         // Folder cards match on their name; clip cards on filename and type.
-        const name = card.dataset.filename ?? card.dataset.folderName ?? '';
-        const type = card.dataset.type || '';
-        const visible = name.includes(query) || type.includes(query);
+        const visible = !query || (card.dataset.filename ?? card.dataset.folderName ?? '').includes(query)
+            || (card.dataset.type || '').includes(query);
         card.style.display = visible ? '' : 'none';
+        // A matching folder prevents a search miss but never counts as a clip.
+        if (visible) allHidden = false;
+        if (!card.dataset.id) return;
+        loaded++;
+        if (visible) visibleClips++;
         // A clip the filter hides cannot stay selected: bulk actions would act
         // on cards the user can no longer see.
-        if (!visible && card.dataset.id && selectedIds.has(Number(card.dataset.id))) {
+        if (!visible && selectedIds.has(Number(card.dataset.id))) {
             selectedIds.delete(Number(card.dataset.id));
             const cb = card.querySelector('.clip-checkbox');
             if (cb) cb.checked = false;
@@ -2288,9 +2298,9 @@ function applySearchFilter() {
         }
     });
     if (deselected) updateBulkToolbar();
-    if (typeof renderGalleryCount === 'function') renderGalleryCount();
-    if (typeof renderSearchMiss === 'function') renderSearchMiss(searchInput.value.trim());
-    window.LightboxController?.setClips(getVisibleMediaClips());
+    if (typeof renderGalleryCount === 'function') renderGalleryCount(loaded, visibleClips);
+    if (typeof renderSearchMiss === 'function') renderSearchMiss(rawQuery, loaded, allHidden);
+    updateLightboxClips();
 }
 
 // A deep search is a database round-trip, so it cannot ride every keystroke the

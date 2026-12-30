@@ -76,7 +76,23 @@ test.describe('Search and Filtering', () => {
     await fs.rename(matchingSource, matching);
     await fs.rename(hiddenSource, hidden);
     await app.uploadFiles([matching, hidden]);
-    await app.page.locator(selectors.header.searchInput).fill('match-image');
+    // Filtering should not force layout for the viewer while it is closed.
+    // It can read the visible list when it opens, after the filter is applied.
+    const reads = await app.page.locator(selectors.header.searchInput).evaluate((input: HTMLInputElement) => {
+      const w = window as any;
+      const readMedia = w.getVisibleMediaClips;
+      let calls = 0;
+      w.getVisibleMediaClips = () => { calls++; return readMedia(); };
+      try {
+        input.value = 'match-image';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return calls;
+      } finally {
+        w.getVisibleMediaClips = readMedia;
+      }
+    });
+    expect(reads).toBe(0);
+    await expect(app.page.locator(selectors.bottomBar.clipCount)).toHaveText('1 of 2 clips');
     await app.openLightbox(path.basename(matching));
 
     await expect(app.page.locator(selectors.lightbox.prevButton)).toBeHidden();

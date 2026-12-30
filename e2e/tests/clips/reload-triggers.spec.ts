@@ -368,4 +368,51 @@ test.describe('Coalesced reload triggers', () => {
     await expect(app.page.locator(selectors.bottomBar.clipCount)).toHaveText('1 clip');
     expect(await loads(app)).toBe(0);
   });
+
+  test('a batch of expired cards is patched once and focus advances to the next survivor', async ({ app }) => {
+    await seedTextClips(app, Array.from({ length: 8 }, (_, i) => `expiry-${i}.txt`));
+    await countLoads(app);
+    const cards = app.page.locator(selectors.gallery.clipCard);
+    const names = await cards.evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.filename!));
+    await app.selectClips([names[0], names[7]]);
+    await cards.nth(2).focus();
+
+    const result = await cards.evaluateAll(async rows => {
+      const w = window as any;
+      const before = w.__galleryRenderSeq;
+      for (const i of [0, 2, 3]) {
+        (rows[i] as HTMLElement).dataset.expiresAt = new Date(Date.now() - 1000).toISOString();
+      }
+      const outcome = await w.refreshGalleryOnRefocus();
+      return { outcome, renders: w.__galleryRenderSeq - before };
+    });
+
+    expect(result).toEqual({ outcome: 'patched', renders: 1 });
+    expect(await loads(app)).toBe(0);
+    await app.expectClipCount(5);
+    await expect(app.page.locator(selectors.bottomBar.clipCount)).toHaveText('5 clips');
+    await expect(app.page.locator(selectors.gallery.clipCardByName(names[4]))).toBeFocused();
+    expect(await app.getSelectedCount()).toBe(1);
+    await expect(app.page.locator(selectors.gallery.clipCardByName(names[7])).locator(selectors.gallery.clipCheckbox)).toBeChecked();
+  });
+
+  test('an expired duplicate causes one reload before any card is removed', async ({ app }) => {
+    await seedTextClips(app, ['one.txt', 'two.txt', 'three.txt']);
+    await countLoads(app);
+    const result = await app.page.locator(selectors.gallery.clipCard).evaluateAll(async rows => {
+      for (const card of rows.slice(0, 2)) {
+        (card as HTMLElement).dataset.expiresAt = new Date(Date.now() - 1000).toISOString();
+      }
+      // The second card needs a reload to update the other copy's badge.
+      // We should discover this before patching away the first card.
+      (rows[1] as any)._clip.duplicate_count = 1;
+      const outcome = await (window as any).refreshGalleryOnRefocus();
+      return { outcome, firstStillMounted: rows[0].isConnected };
+    });
+
+    expect(result).toEqual({ outcome: 'reload', firstStillMounted: true });
+    expect(await loads(app)).toBe(1);
+    await expect(app.page.locator(`${selectors.gallery.clipCard}[data-expires-at]`)).toHaveCount(0);
+    await app.expectClipCount(3);
+  });
 });

@@ -12,7 +12,7 @@ test.describe('Lightbox triage', () => {
 
   async function uploadImages(app: any, count: number): Promise<string[]> {
     const names: string[] = [];
-    const colors: [number, number, number][] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+    const colors: [number, number, number][] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
     for (let i = 0; i < count; i++) {
       const filePath = await createTempFile(generateTestImage(60, 40, colors[i]), 'png');
       names.push(path.basename(filePath));
@@ -61,6 +61,26 @@ test.describe('Lightbox triage', () => {
     await app.closeLightbox();
     await app.expectClipCount(1);
     await app.expectClipNotVisible(first);
+  });
+
+  test('when several images expire together the viewer moves to its next surviving neighbour', async ({ app }) => {
+    await uploadImages(app, 4);
+    const cards = app.page.locator(selectors.gallery.clipCard);
+    const names = await cards.evaluateAll(rows => rows.map(row => (row as any)._clip.filename));
+    await app.openLightbox(names[1]);
+    // Both the preceding image and the one on screen expire. Reusing the
+    // old index in the new list would skip the image immediately after it.
+    const expireFirstTwo = () => cards.evaluateAll(async rows => {
+      for (const card of rows.slice(0, 2)) {
+        (card as HTMLElement).dataset.expiresAt = new Date(Date.now() - 1000).toISOString();
+      }
+      return (window as any).refreshGalleryOnRefocus();
+    });
+    expect(await expireFirstTwo()).toBe('patched');
+    await expect(caption(app)).toContainText(names[2]);
+    await expect(overlay(app)).toHaveClass(/active/);
+    expect(await expireFirstTwo()).toBe('patched');
+    await expect(overlay(app)).not.toHaveClass(/active/);
   });
 
   test('a viewer opened on a clip outside the gallery list closes instead of moving to another clip', async ({ app }) => {
