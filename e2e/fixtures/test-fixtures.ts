@@ -3827,30 +3827,15 @@ export class AppHelper {
     );
   }
 
-  /**
-   * Type the destination tag name into the merge modal's input and wait for
-   * the 200ms preview debounce to complete.
-   */
+  // Opening the modal clears the preview. Wait for the first destination's
+  // result, including any blockers, after the debounce and backend calls.
   async enterMergeDestination(destName: string): Promise<void> {
-    await this.page.fill('#merge-tag-dest-input', destName);
-    // Dispatch input event to trigger debounce timer.
-    await this.page.evaluate(() => {
-      const el = document.getElementById('merge-tag-dest-input');
-      if (el) el.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    // Wait for the 200ms debounce + async GetTags / PreviewMergeTag round-trip.
-    await this.page.waitForTimeout(400);
+    await this.page.locator(selectors.mergeTag.destination).fill(destName);
+    await expect(this.page.locator(selectors.mergeTag.preview)).not.toBeEmpty();
   }
 
-  /**
-   * Return the text content of all `.block.text-red-500` spans inside
-   * #merge-tag-preview (the blocker messages rendered by merge-tag-modal.js).
-   */
   async getMergeModalBlockers(): Promise<string[]> {
-    return this.page.evaluate(() => {
-      const spans = document.querySelectorAll('#merge-tag-preview span.block.text-red-500');
-      return Array.from(spans).map((s) => s.textContent || '');
-    });
+    return this.page.locator(selectors.mergeTag.blockers).allTextContents();
   }
 
   /**

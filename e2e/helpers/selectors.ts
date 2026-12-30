@@ -316,6 +316,13 @@ export const selectors = {
     cancelButton: '#folder-modal-cancel',
   },
 
+  // Tag merge dialog
+  mergeTag: {
+    destination: '#merge-tag-dest-input',
+    preview: '#merge-tag-preview',
+    blockers: '#merge-tag-preview span.block.text-red-500',
+  },
+
   // Confirmation dialog
   confirm: {
     dialog: '#confirm-dialog',
