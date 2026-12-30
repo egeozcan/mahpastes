@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"go-clipboard/internal/fileprovider"
 )
 
 // clipsColumnsReadPastBlob runs EXPLAIN on query and returns the clips
@@ -351,4 +353,43 @@ func TestClipSideQueriesNeverReadPastBlob(t *testing.T) {
 	check("after ANALYZE")
 	reanalyzeAllLive(t, a)
 	check("after ANALYZE, nothing archived or expiring")
+}
+
+// The portable provider also runs on standalone schemas without the app's
+// indexes. Check its actual polling statement against the production schema.
+func TestProviderExpirySweepNeverReadsPastBlob(t *testing.T) {
+	a := recordingLibrary(t)
+	if _, err := a.db.Exec("UPDATE clips SET expires_at = datetime('now', '+1 day') WHERE id%2 = 0"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fileprovider.Open(t.Context(), a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetRecordedStatements()
+	if _, err := store.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	recordedMu.Lock()
+	var sweep string
+	for _, stmt := range recordedStatements {
+		if strings.Contains(stmt, "expires_at") {
+			sweep = stmt
+			break
+		}
+	}
+	recordedMu.Unlock()
+	if sweep == "" {
+		t.Fatal("no expiry check during idle sync")
+	}
+	check := func(stage string) {
+		if past := clipsColumnsReadPastBlob(t, a.db, sweep); len(past) > 0 {
+			t.Errorf("%s: provider poll reads %v through the clips table", stage, past)
+		}
+	}
+	check("before ANALYZE")
+	if _, err := a.db.Exec("ANALYZE"); err != nil {
+		t.Fatal(err)
+	}
+	check("after ANALYZE")
 }

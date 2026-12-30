@@ -336,6 +336,29 @@ func TestMaterializationUsesOneSnapshot(t *testing.T) {
 	}
 }
 
+func TestSyncPrunesJournalByAgeAndSequence(t *testing.T) {
+	s, db := testStore(t)
+	// A gap stands in for 100,000 retained sequence numbers. Even if the
+	// clock went backwards, never discard the current high-water mark.
+	execSQL(t, db, `DELETE FROM fp_changes;
+		INSERT INTO fp_changes(seq, id, old_parent, parent, created) VALUES
+		(1, 'too-far-back', '', 'active', unixepoch()),
+		(2, 'at-cutoff', '', 'active', unixepoch()),
+		(3, 'too-old', '', 'active', unixepoch()-31*86400),
+		(100002, 'latest', '', 'active', unixepoch()-32*86400);
+		ANALYZE fp_changes;`)
+	if _, err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var retained string
+	if err := db.QueryRow("SELECT group_concat(seq ORDER BY seq) FROM fp_changes").Scan(&retained); err != nil {
+		t.Fatal(err)
+	}
+	if retained != "2,100002" {
+		t.Fatalf("retained journal sequences %q", retained)
+	}
+}
+
 func TestEnumerationAndChangesHaveFixedHighWaterMarks(t *testing.T) {
 	s, db := testStore(t)
 	ctx := context.Background()
@@ -742,5 +765,73 @@ func TestOpenWaitsForAnotherWriter(t *testing.T) {
 		if err := <-opened; err != nil {
 			t.Errorf("Open after the other writer finished: %v", err)
 		}
+	}
+}
+
+func TestMembershipChangesQueueOnlyAffectedClips(t *testing.T) {
+	s, db := testStore(t)
+	ctx := t.Context()
+	execSQL(t, db, `INSERT INTO tags VALUES(1,'hidden'),(2,'other');
+		INSERT INTO settings VALUES('hidden_tags','[1]');
+		INSERT INTO clips(filename,content_type,data) VALUES
+		('first','text/plain',X'01'),('second','text/plain',X'02'),('untouched','text/plain',X'03')`)
+	if _, err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		write, queued         string
+		active, hidden, other int
+	}{
+		{"INSERT INTO clip_tags VALUES(1,1)", "1", 2, 1, 0},
+		{"UPDATE clip_tags SET clip_id=2 WHERE clip_id=1", "1,2", 2, 1, 0},
+		{"UPDATE clip_tags SET tag_id=2 WHERE clip_id=2", "2", 3, 0, 1},
+		{"DELETE FROM clip_tags WHERE clip_id=2", "2", 3, 0, 0},
+	} {
+		execSQL(t, db, step.write)
+		var queued string
+		if err := db.QueryRow("SELECT group_concat(clip_id, ',') FROM (SELECT clip_id FROM fp_dirty ORDER BY clip_id)").Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued != step.queued {
+			t.Errorf("%s queued %q, want %q", step.write, queued, step.queued)
+		}
+		if _, err := s.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for scope, want := range map[string]int{
+			"active": step.active, tagFolderID(s.epoch, 1): step.hidden, tagFolderID(s.epoch, 2): step.other,
+		} {
+			items, err := s.List(ctx, scope)
+			if err != nil || len(items) != want {
+				t.Errorf("%s: %s has %d items, %v, want %d", step.write, scope, len(items), err, want)
+			}
+		}
+	}
+}
+
+// Time alone can expire a clip without a write that queues it. Exercise
+// this separately from a normal UPDATE and include its alias.
+func TestExpirySweepQueuesOnlyProjectedClips(t *testing.T) {
+	s, db := testStore(t)
+	execSQL(t, db, `INSERT INTO tags VALUES(1,'tag');
+		INSERT INTO clips(filename,content_type,data) VALUES
+		('first','text/plain',X'01'),('second','text/plain',X'02');
+		INSERT INTO clip_tags VALUES(1,1)`)
+	if _, err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, `UPDATE clips SET expires_at = CASE WHEN id=1 THEN '2000-01-01' ELSE '3000-01-01' END;
+		DELETE FROM fp_dirty`)
+	if changed, err := s.Sync(t.Context()); err != nil || !changed {
+		t.Fatalf("expiry sync: changed=%v, %v", changed, err)
+	}
+	if items, err := s.List(t.Context(), "active"); err != nil || len(items) != 1 || !strings.Contains(items[0].Name, "second") {
+		t.Fatalf("active after expiry: %+v, %v", items, err)
+	}
+	if items, err := s.List(t.Context(), tagFolderID(s.epoch, 1)); err != nil || len(items) != 0 {
+		t.Fatalf("expired alias still listed: %+v, %v", items, err)
+	}
+	if changed, err := s.Sync(t.Context()); err != nil || changed {
+		t.Fatalf("requeued expired clip: changed=%v, %v", changed, err)
 	}
 }

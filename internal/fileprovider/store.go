@@ -117,6 +117,16 @@ func (s *Store) Sync(ctx context.Context) (bool, error) {
 	}
 }
 
+// An expired clip can have several projected aliases. EXISTS queues it once
+// without DISTINCT, which made SQLite scan clips in rowid order and follow
+// every expiring clip's blob to reach expires_at. Request the gallery index's
+// order so even after ANALYZE the once-a-second scan stays on that index.
+const queueExpiredSQL = `INSERT OR IGNORE INTO fp_dirty
+	SELECT c.id FROM clips c
+	WHERE c.expires_at IS NOT NULL AND julianday(c.expires_at) <= julianday('now')
+	  AND EXISTS (SELECT 1 FROM fp_items p WHERE p.clip_id = c.id)
+	ORDER BY c.is_archived, c.created_at, c.id`
+
 func (s *Store) syncBatch(ctx context.Context) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -132,7 +142,7 @@ func (s *Store) syncBatch(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO fp_dirty SELECT DISTINCT c.id FROM clips c JOIN fp_items p ON p.clip_id=c.id WHERE c.expires_at IS NOT NULL AND julianday(c.expires_at)<=julianday('now')`); err != nil {
+	if _, err = tx.ExecContext(ctx, queueExpiredSQL); err != nil {
 		return 0, err
 	}
 	tagsDirty, err := s.tagsDirty(ctx, tx)

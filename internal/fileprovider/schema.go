@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS fp_items (id TEXT PRIMARY KEY, clip_id INTEGER, paren
 CREATE INDEX IF NOT EXISTS fp_items_clip_id ON fp_items(clip_id);
 CREATE TABLE IF NOT EXISTS fp_tags_dirty (singleton INTEGER PRIMARY KEY CHECK(singleton=1));
 CREATE TABLE IF NOT EXISTS fp_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, old_parent TEXT NOT NULL, parent TEXT NOT NULL, item TEXT, created INTEGER NOT NULL DEFAULT (unixepoch()));
+-- Idle Sync prunes by age as well as sequence. Skip recent journal entries.
+CREATE INDEX IF NOT EXISTS fp_changes_created ON fp_changes(created);
 CREATE TABLE IF NOT EXISTS fp_snapshots (id TEXT PRIMARY KEY, epoch TEXT NOT NULL, scope TEXT NOT NULL, high INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS fp_snapshot_items (snapshot TEXT NOT NULL REFERENCES fp_snapshots(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY(snapshot,ordinal));
 INSERT OR IGNORE INTO fp_sources(clip_id,uuid,modified) SELECT id,lower(hex(randomblob(16))),strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM clips;
@@ -73,6 +75,20 @@ func initialize(ctx context.Context, db *sql.DB) error {
 			}
 			when := ""
 			body := "INSERT OR IGNORE INTO fp_dirty SELECT id FROM clips;"
+			// Membership changes affect only the canonical item and aliases
+			// of that clip. An UPDATE can move the membership to another
+			// clip, so invalidate both ends. Tag names and hidden settings
+			// can still affect an entire tree.
+			if table == "clip_tags" {
+				switch event {
+				case "INSERT":
+					body = "INSERT OR IGNORE INTO fp_dirty VALUES(new.clip_id);"
+				case "DELETE":
+					body = "INSERT OR IGNORE INTO fp_dirty VALUES(old.clip_id);"
+				case "UPDATE":
+					body = "INSERT OR IGNORE INTO fp_dirty VALUES(old.clip_id),(new.clip_id);"
+				}
+			}
 			if table == "settings" {
 				row := "new"
 				if event == "DELETE" {
