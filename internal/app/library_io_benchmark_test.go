@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/base64"
 	"io"
 	"log"
 	"os"
@@ -128,9 +130,9 @@ func benchmarkDuplicateGroups(a *App, want int) func(*testing.B) {
 	}
 }
 
-// Sorting every repeated hash can cost more than looking up tiny text
-// records directly. Include both extremes of duplicate density.
-func BenchmarkTextDuplicates(b *testing.B) {
+// Measure an ordinary small paste with the extra index fields, as well
+// as duplicate summaries at both extremes of duplicate density.
+func BenchmarkTextLibrary(b *testing.B) {
 	a := benchmarkLibrary(b)
 	db := a.db
 	if _, err := db.Exec(`
@@ -140,6 +142,23 @@ func BenchmarkTextDuplicates(b *testing.B) {
 		FROM n;`); err != nil {
 		b.Fatal(err)
 	}
+	b.Run("Paste", func(b *testing.B) {
+		files := []FileData{{
+			Name: "note.txt", ContentType: "text/plain",
+			Data: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 1024)),
+		}}
+		for b.Loop() {
+			ids, err := a.UploadFiles(files, 0, 0)
+			if err != nil || len(ids) != 1 {
+				b.Fatalf("paste: %v, %v", ids, err)
+			}
+			b.StopTimer()
+			if _, err := db.Exec("DELETE FROM clips WHERE id=?", ids[0]); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+		}
+	})
 	b.Run("Unique", benchmarkDuplicateGroups(a, 0))
 	if _, err := db.Exec("UPDATE clips SET content_hash = printf('%064x', (id-1)/2)"); err != nil {
 		b.Fatal(err)
