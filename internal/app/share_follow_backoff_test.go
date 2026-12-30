@@ -100,6 +100,22 @@ func countFollowLogs(m *ShareManager, followID int64, prefix string) int {
 	return n
 }
 
+// Acceptance publishes the connected status just before appending the log.
+// Wait for both observations within the original connection deadline.
+func requireAcceptedFollow(t *testing.T, m *ShareManager, id int64, timeout time.Duration) {
+	t.Helper()
+	const message = "handshake complete"
+	if !waitFollowStatus(m, id, func(status string) bool {
+		return isConnectedStatus(status) && countFollowLogs(m, id, message) > 0
+	}, timeout) {
+		t.Fatalf("expected a connected follow and %q log, got status %q and %d entries",
+			message, followStatusOf(m, id), countFollowLogs(m, id, message))
+	}
+	if n := countFollowLogs(m, id, message); n != 1 {
+		t.Fatalf("%d %q entries, want 1", n, message)
+	}
+}
+
 // newSharedPublisher starts a manager sharing tag 1.
 func newSharedPublisher(t *testing.T) (*ShareManager, *sql.DB, ShareInfo) {
 	t.Helper()
@@ -391,12 +407,7 @@ func TestFollowReachesConnectedOnAcceptFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !waitFollowStatus(fM, fi.ID, isConnectedStatus, 3*time.Second) {
-		t.Fatalf("idle follow stuck at %q — the accept frame never arrived or was not counted", followStatusOf(fM, fi.ID))
-	}
-	if n := countFollowLogs(fM, fi.ID, "handshake complete"); n != 1 {
-		t.Fatalf("%d \"handshake complete\" entries, want 1", n)
-	}
+	requireAcceptedFollow(t, fM, fi.ID, 3*time.Second)
 
 	publishTextClip(t, pubM, pubDB, "after accept")
 	deadline := time.Now().Add(5 * time.Second)
@@ -466,12 +477,7 @@ func TestFollowAcceptsSilentPublisherAfterGrace(t *testing.T) {
 	if s := followStatusOf(fM, fi.ID); isConnectedStatus(s) {
 		t.Fatalf("status %q before the grace elapsed — nothing has proven the publisher accepted yet", s)
 	}
-	if !waitFollowStatus(fM, fi.ID, isConnectedStatus, grace+3*time.Second) {
-		t.Fatalf("status %q after the grace — a silent session that stays up must count as accepted", followStatusOf(fM, fi.ID))
-	}
-	if n := countFollowLogs(fM, fi.ID, "handshake complete"); n != 1 {
-		t.Fatalf("%d \"handshake complete\" entries, want 1", n)
-	}
+	requireAcceptedFollow(t, fM, fi.ID, grace+3*time.Second)
 }
 
 // Full jitter over the ladder spreads followers that a publisher restart or

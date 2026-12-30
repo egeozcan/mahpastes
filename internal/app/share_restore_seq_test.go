@@ -230,12 +230,13 @@ func TestRestoredPublisherDeliversPostRestoreClipsToFollowerAheadOfBackup(t *tes
 
 			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) {
+				// Delivery commits the clip and cursor together. Separate reads
+				// can straddle that commit and falsely report a skipped clip.
 				var got int
-				if err := fDB.QueryRow(`SELECT COUNT(*) FROM clips WHERE CAST(data AS TEXT) LIKE 'post-restore-%'`).Scan(&got); err != nil {
-					t.Fatal(err)
-				}
 				var followSeq int64
-				if err := fDB.QueryRow(`SELECT last_seq FROM follows WHERE id = 1`).Scan(&followSeq); err != nil {
+				if err := fDB.QueryRow(`
+					SELECT last_seq, (SELECT COUNT(*) FROM clips WHERE CAST(data AS TEXT) LIKE 'post-restore-%')
+					FROM follows WHERE id = 1`).Scan(&followSeq, &got); err != nil {
 					t.Fatal(err)
 				}
 				if got == tc.clips && uint64(followSeq) == pubHead {
