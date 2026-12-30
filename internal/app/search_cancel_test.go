@@ -83,6 +83,19 @@ func TestQueryContextInterruptsRunningStatement(t *testing.T) {
 	}
 }
 
+func TestSupersededMissingFolderLoadIsCancelled(t *testing.T) {
+	a, cleanup := setupTestApp(t)
+	defer cleanup()
+	req := ClipListRequest{Mode: "folder", FolderTagID: 9999, LoadSession: "folders", LoadGen: 2}
+	if page, err := a.ListClipsPage(req); err != nil || len(page.Clips) != 0 {
+		t.Fatalf("current load of a missing folder: %+v, %v", page, err)
+	}
+	req.LoadGen = 1
+	if _, err := a.ListClipsPage(req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("superseded folder load: got %v, want context.Canceled", err)
+	}
+}
+
 // Gallery loads are ordered by their generation, not by when the bound call
 // reaches Go, and two page sessions (the native window and a browser tab
 // under `wails dev`, or a reloaded page) never cancel one another.

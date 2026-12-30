@@ -1052,11 +1052,11 @@ func clipOrderBy(field, sortDir, prefix string) (order string, indexed bool) {
 
 // GetClips retrieves a list of clips for the gallery, optionally filtered by tags
 func (a *App) GetClips(archived bool, tagIDs []int64, hiddenTagIDs []int64, sortField string, sortDir string) ([]ClipPreview, error) {
-	return a.getClipsInternal(context.Background(), archived, tagIDs, hiddenTagIDs, sortField, sortDir, true, nil)
+	return a.getClipsInternal(context.Background(), archived, clipTagFilters{active: tagIDs, hidden: hiddenTagIDs}, sortField, sortDir, nil)
 }
 
 func (a *App) GetClipsDirect(archived bool, tagIDs []int64, hiddenTagIDs []int64, sortField string, sortDir string) ([]ClipPreview, error) {
-	return a.getClipsInternal(context.Background(), archived, tagIDs, hiddenTagIDs, sortField, sortDir, false, nil)
+	return a.getClipsInternal(context.Background(), archived, clipTagFilters{active: tagIDs, hidden: hiddenTagIDs, direct: true}, sortField, sortDir, nil)
 }
 
 // clipSearchSpec is a free-text search layered on top of the tag, archive and
@@ -1146,7 +1146,7 @@ func (a *App) searchClips(ctx context.Context, archived bool, tagIDs []int64, hi
 	err := a.withSearchIndex(ctx, search, func(indexed bool) error {
 		search.Indexed = indexed
 		var err error
-		clips, err = a.getClipsInternal(ctx, archived, tagIDs, hiddenTagIDs, sortField, sortDir, true, &search)
+		clips, err = a.getClipsInternal(ctx, archived, clipTagFilters{active: tagIDs, hidden: hiddenTagIDs}, sortField, sortDir, &search)
 		return err
 	})
 	return clips, err
@@ -1256,7 +1256,7 @@ func (a *App) galleryLoadLocked(session string) *galleryLoad {
 // even when `web` is hidden — otherwise the folder looks empty while its card
 // still counts the clip.
 func (a *App) GetFolderClips(archived bool, tagID int64, sortField string, sortDir string) ([]ClipPreview, error) {
-	descendantIDs, err := a.getDescendantTagIDs(tagID)
+	descendantIDs, err := a.getDescendantTagIDs(context.Background(), tagID)
 	if err != nil {
 		return nil, err
 	}
@@ -1377,7 +1377,7 @@ func (a *App) listClipsPageUsing(ctx context.Context, req ClipListRequest, conte
 	case "folder":
 		// The folder can vanish while it is open (orphan auto-delete, another
 		// client); it lists as empty rather than as an error.
-		descendantIDs, err := a.getDescendantTagIDs(req.FolderTagID)
+		descendantIDs, err := a.getDescendantTagIDs(ctx, req.FolderTagID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ClipPage{Clips: []ClipPreview{}, Offset: offset}, nil
 		}
@@ -1389,7 +1389,7 @@ func (a *App) listClipsPageUsing(ctx context.Context, req ClipListRequest, conte
 		// Untagged clips cannot carry any hidden tag.
 	case "", "all", "search":
 		var err error
-		scope, err = a.buildClipFilterScope(ctx, req.TagIDs, req.HiddenTagIDs, true)
+		scope, err = a.buildClipFilterScope(ctx, clipTagFilters{active: req.TagIDs, hidden: req.HiddenTagIDs})
 		if err != nil {
 			return ClipPage{}, err
 		}
@@ -1438,7 +1438,7 @@ func (a *App) GetHiddenClipInfo(archived bool, tagIDs []int64, hiddenTagIDs []in
 		return info, nil
 	}
 
-	scope, err := a.buildClipFilterScope(context.Background(), tagIDs, hiddenTagIDs, true)
+	scope, err := a.buildClipFilterScope(context.Background(), clipTagFilters{active: tagIDs, hidden: hiddenTagIDs})
 	if err != nil {
 		return info, err
 	}
@@ -1520,23 +1520,31 @@ var clipFilterTagsSQL = `
 	CROSS JOIN tags t ON ` + underTagColSQL("t.name", "p.name") + `
 	WHERE p.id IN (SELECT value FROM json_each(?))`
 
-func (a *App) clipFilterTags(ctx context.Context, tagIDs, hiddenTagIDs []int64, expandFilters bool) (map[int64][]int64, map[int64]string, error) {
-	roots := slices.Concat(hiddenTagIDs, tagIDs)
-	expand := roots
-	if !expandFilters {
-		expand = hiddenTagIDs
+type clipTagFilters struct {
+	active, hidden []int64
+	direct         bool // Match active tags exactly. Hidden tags always include descendants.
+}
+
+func (a *App) clipFilterTags(ctx context.Context, filters clipTagFilters) (map[int64][]int64, map[int64]string, error) {
+	expand := filters.hidden
+	if !filters.direct && len(filters.active) > 0 {
+		expand = slices.Concat(filters.hidden, filters.active)
 	}
 	if len(expand) == 0 {
 		return nil, nil, nil
 	}
-	needNames := len(tagIDs) > 0 && len(hiddenTagIDs) > 0
+	ids, _ := json.Marshal(expand)
+	expandIDs := string(ids)
+	needNames := len(filters.active) > 0 && len(filters.hidden) > 0
 	var rootNames any
 	if needNames {
-		rootIDs, _ := json.Marshal(roots)
-		rootNames = string(rootIDs)
+		rootNames = expandIDs
+		if filters.direct {
+			roots, _ := json.Marshal(slices.Concat(filters.hidden, filters.active))
+			rootNames = string(roots)
+		}
 	}
-	expandIDs, _ := json.Marshal(expand)
-	rows, err := a.db.QueryContext(ctx, clipFilterTagsSQL, rootNames, needNames, string(expandIDs))
+	rows, err := a.db.QueryContext(ctx, clipFilterTagsSQL, rootNames, needNames, expandIDs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to query tag filters: %w", err)
 	}
@@ -1567,22 +1575,22 @@ func (a *App) clipFilterTags(ctx context.Context, tagIDs, hiddenTagIDs []int64, 
 // buildClipFilterScope resolves active filters and hidden tags into the ID sets
 // the clip queries run on. Shared by the listing query and the hidden-clip
 // counter so the "N hidden" note can never disagree with the list it sits under.
-func (a *App) buildClipFilterScope(ctx context.Context, tagIDs, hiddenTagIDs []int64, expandFilters bool) (clipFilterScope, error) {
+func (a *App) buildClipFilterScope(ctx context.Context, filters clipTagFilters) (clipFilterScope, error) {
 	var scope clipFilterScope
-	subtrees, names, err := a.clipFilterTags(ctx, tagIDs, hiddenTagIDs, expandFilters)
+	subtrees, names, err := a.clipFilterTags(ctx, filters)
 	if err != nil {
 		return scope, err
 	}
 
 	revealed := make(map[int64]bool)
 	ancestors := make(map[string]bool)
-	for _, id := range tagIDs {
+	for _, id := range filters.active {
 		ids := subtrees[id]
-		if !expandFilters {
+		if filters.direct {
 			ids = []int64{id}
 		}
 		scope.filterGroups = append(scope.filterGroups, tagFilterGroup{ids: ids})
-		if len(hiddenTagIDs) > 0 {
+		if len(filters.hidden) > 0 {
 			for _, visible := range ids {
 				revealed[visible] = true
 			}
@@ -1591,7 +1599,7 @@ func (a *App) buildClipFilterScope(ctx context.Context, tagIDs, hiddenTagIDs []i
 			}
 		}
 	}
-	for _, root := range hiddenTagIDs {
+	for _, root := range filters.hidden {
 		for _, id := range subtrees[root] {
 			if !revealed[id] && !ancestors[names[id]] {
 				scope.effectiveHidden = append(scope.effectiveHidden, id)
@@ -1602,8 +1610,8 @@ func (a *App) buildClipFilterScope(ctx context.Context, tagIDs, hiddenTagIDs []i
 	return scope, nil
 }
 
-func (a *App) getClipsInternal(ctx context.Context, archived bool, tagIDs, hiddenTagIDs []int64, sortField, sortDir string, expandFilters bool, search *clipSearchSpec) ([]ClipPreview, error) {
-	scope, err := a.buildClipFilterScope(ctx, tagIDs, hiddenTagIDs, expandFilters)
+func (a *App) getClipsInternal(ctx context.Context, archived bool, filters clipTagFilters, sortField, sortDir string, search *clipSearchSpec) ([]ClipPreview, error) {
+	scope, err := a.buildClipFilterScope(ctx, filters)
 	if err != nil {
 		return nil, err
 	}
@@ -2037,7 +2045,10 @@ func (a *App) uploadFile(file clipUpload) (int64, error) {
 
 func (a *App) notifyDuplicates(id int64, hash string) {
 	var count int
-	a.db.QueryRow("SELECT COUNT(*) FROM clips WHERE content_hash = ? AND id != ?", hash, id).Scan(&count)
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM clips WHERE content_hash = ? AND id != ?", hash, id).Scan(&count); err != nil {
+		log.Printf("Failed to count duplicates for clip %d: %v", id, err)
+		return
+	}
 	if count > 0 {
 		a.emitEvent("clip:duplicate", map[string]interface{}{"id": id, "count": count})
 	}
@@ -3776,8 +3787,8 @@ func (a *App) deleteTagIfOrphaned(tagID int64) {
 
 // A LEFT JOIN distinguishes a missing folder (no rows) from a leaf (one
 // NULL row), and reads the parent and descendants in one snapshot.
-func (a *App) getDescendantTagIDs(tagID int64) ([]int64, error) {
-	rows, err := a.db.Query(`
+func (a *App) getDescendantTagIDs(ctx context.Context, tagID int64) ([]int64, error) {
+	rows, err := a.db.QueryContext(ctx, `
 		SELECT t.id FROM tags p LEFT JOIN tags t ON `+underTagColSQL("t.name", "p.name")+`
 		WHERE p.id = ?`, tagID)
 	if err != nil {

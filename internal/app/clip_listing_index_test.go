@@ -118,7 +118,7 @@ func TestGalleryTagAccessPaths(t *testing.T) {
 	if !strings.Contains(plan, "name>? AND name<?") {
 		t.Errorf("expected an indexed range for each subtree:\n%s", plan)
 	}
-	scope, err := a.buildClipFilterScope(t.Context(), []int64{ids["work"]}, []int64{ids["hidden"]}, true)
+	scope, err := a.buildClipFilterScope(t.Context(), clipTagFilters{active: []int64{ids["work"]}, hidden: []int64{ids["hidden"]}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestClipListingQueriesNeverReadPastBlob(t *testing.T) {
 		q    clipListQuery
 	}
 	var all clipFilterScope
-	filtered, err := a.buildClipFilterScope(t.Context(), []int64{parent.ID}, []int64{hidden.ID}, true)
+	filtered, err := a.buildClipFilterScope(t.Context(), clipTagFilters{active: []int64{parent.ID}, hidden: []int64{hidden.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
