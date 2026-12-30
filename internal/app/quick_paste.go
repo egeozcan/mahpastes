@@ -149,9 +149,11 @@ type quickReader interface {
 
 // Seek the displayed hash and ID together. The covering index supplies
 // the revision fields even if the blob grew since the picker opened.
+// The hash is always a string. Casting its parameter keeps SQLite from
+// replanning this fixed lookup for each hash after ANALYZE.
 func (clip QuickPasteClip) revisionQuery(withData bool, limit int) (string, []any) {
 	const indexed = "clips c INDEXED BY " + clipHashIndex
-	from := indexed + " WHERE c.content_hash=?"
+	from := indexed + " WHERE c.content_hash=CAST(? AS TEXT)"
 	if clip.Hash == "" {
 		// The picker displays a legacy NULL hash as an empty string.
 		// Seek both keys. An OR here can scan the index after ANALYZE.
@@ -243,7 +245,7 @@ func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip, displayed 
 }
 
 const recordQuickPasteSQL = `INSERT INTO quick_paste(clip_id,uses,last_used)
-	SELECT id,1,unixepoch() FROM clips INDEXED BY ` + clipHashIndex + ` WHERE id=? AND content_hash=?
+	SELECT id,1,unixepoch() FROM clips INDEXED BY ` + clipHashIndex + ` WHERE id=? AND content_hash=CAST(? AS TEXT)
 	ON CONFLICT(clip_id) DO UPDATE SET uses=uses+1,last_used=excluded.last_used`
 
 // RecordQuickPaste updates the rank of the revision successfully copied.
