@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -32,20 +33,42 @@ const QuickPasteLimit = 40
 // ErrQuickPasteChanged means the displayed revision is no longer available.
 var ErrQuickPasteChanged = errors.New("Clip changed or is no longer available. Search again.")
 
+const quickActive = `c.is_archived = 0 AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)`
+
 // Resolve hidden subtrees inside the same snapshot as the clips, independently
 // of the main window's temporary "Show hidden clips" preference.
-var quickVisible = `c.is_archived = 0 AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)
- AND c.id NOT IN (
- SELECT ct.clip_id FROM clip_tags ct WHERE ct.tag_id IN (
- SELECT child.id FROM tags child JOIN tags root ON child.id = root.id OR ` + underTagColSQL("child.name", "root.name") + `
- WHERE root.id IN (SELECT value FROM json_each((SELECT value FROM settings WHERE key='hidden_tags')))))`
+var quickHiddenTags = `SELECT child.id FROM tags child JOIN tags root ON child.id = root.id OR ` + underTagColSQL("child.name", "root.name") + `
+	WHERE root.id IN (SELECT value FROM json_each((SELECT value FROM settings WHERE key='hidden_tags')))`
+
+var quickVisible = quickActive + ` AND c.id NOT IN (
+	SELECT ct.clip_id FROM clip_tags ct WHERE ct.tag_id IN (` + quickHiddenTags + `))`
+
+// For one selection or the nine slots, check only the candidate's tags
+// instead of collecting every hidden clip ID.
+var quickVisibleByID = quickActive + ` AND NOT EXISTS (
+	SELECT 1 FROM clip_tags ct WHERE ct.clip_id=c.id AND ct.tag_id IN (` + quickHiddenTags + `))`
 
 func quickPasteSQL(query string, indexed bool) (string, []any) {
 	clause, args := buildClipSearchClause(&clipSearchSpec{Query: query, InContent: true, Indexed: indexed})
-	score := `(c.id = (SELECT c.id FROM clips c INDEXED BY ` + clipListingIndex + ` WHERE ` + quickVisible + `
-		ORDER BY c.created_at DESC, c.id DESC LIMIT 1))`
-	preview := clipPreviewExpr("src.")
-	if query != "" {
+	limit := strconv.Itoa(QuickPasteLimit + 1)
+	var recent, score, preview string
+	where := quickVisible + clause
+	if query == "" {
+		// The newest visible page gives a lower bound for the final page.
+		// Pins and usage can only promote clips. Only join and rank rows
+		// that meet that bound or have a history entry. Compare seconds
+		// and ID because offsets can put text timestamps in a different order.
+		// An unparseable date ranks last, below even a pre-epoch date.
+		const baseRank = `coalesce(max(unixepoch(c.created_at),0),-1)`
+		recent = `recent AS MATERIALIZED (
+			SELECT c.id, c.created_at, ` + baseRank + ` AS base_rank
+			FROM clips c INDEXED BY ` + clipListingIndex + ` WHERE ` + quickVisible + `
+			ORDER BY c.created_at DESC, c.id DESC LIMIT ` + limit + `), `
+		where = `((` + baseRank + `, c.id) >= (SELECT base_rank, id FROM recent ORDER BY base_rank, id LIMIT 1)
+			OR c.id IN (SELECT clip_id FROM quick_paste)) AND ` + quickVisible
+		score = `(c.id = (SELECT id FROM recent ORDER BY created_at DESC, id DESC LIMIT 1))`
+		preview = clipPreviewExpr("src.")
+	} else {
 		score = `CASE WHEN c.filename = ? COLLATE NOCASE THEN 2 WHEN instr(lower(c.filename),lower(?)) = 1 THEN 1 ELSE 0 END`
 		args = append([]any{query, query}, args...)
 		// Show the matching passage even when it falls beyond the card preview.
@@ -55,12 +78,12 @@ func quickPasteSQL(query string, indexed bool) (string, []any) {
 	}
 	// Rank metadata before reading any previews. A use adds an hour of
 	// rank, capped at one day so a favorite cannot crowd out new clips forever.
-	return `WITH page AS MATERIALIZED (
+	return `WITH ` + recent + `page AS MATERIALIZED (
 		SELECT c.id, c.filename, c.content_type, c.content_hash, length(c.data) AS size, u.slot, ` + score + ` AS score,
-        max(unixepoch(c.created_at),coalesce(u.last_used,0)) + min(24,coalesce(u.uses,0))*3600 AS recency
+		max(unixepoch(c.created_at),coalesce(u.last_used,0)) + min(24,coalesce(u.uses,0))*3600 AS recency
 		FROM clips c INDEXED BY ` + clipListingIndex + ` LEFT JOIN quick_paste u ON u.clip_id=c.id
-		WHERE ` + quickVisible + clause + `
-		ORDER BY score DESC, u.slot ASC NULLS LAST, recency DESC, c.id DESC LIMIT 41)
+		WHERE ` + where + `
+		ORDER BY score DESC, u.slot ASC NULLS LAST, recency DESC, c.id DESC LIMIT ` + limit + `)
 	SELECT p.id, coalesce(p.filename,''), p.content_type, coalesce(p.content_hash,''), p.size, coalesce(p.slot,0), ` + preview + `
 	FROM page p CROSS JOIN clips src ON src.id=p.id ORDER BY p.score DESC, p.slot ASC NULLS LAST, p.recency DESC, p.id DESC`, args
 }
@@ -118,18 +141,24 @@ type quickReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// Checking a displayed revision by rowid would walk the whole blob just to
+// read the columns after it. The filename index covers all of those columns.
+// The picker displays both NULL and empty filenames as the empty string.
+var quickPasteRevisionSQL = ` FROM clips c INDEXED BY ` + clipFilenameIndex + ` WHERE ` + quickVisibleByID + `
+	AND c.id=? AND coalesce(c.content_hash,'')=? AND c.content_type=?
+	AND (c.filename=? OR (c.filename IS NULL AND ?=''))`
+
 func (clip QuickPasteClip) read(ctx context.Context, db quickReader, data *[]byte, limit int) error {
 	cols, extra := "1", ""
 	var ok int
 	var dest any = &ok
-	args := []any{clip.ID, clip.Hash, clip.Name, clip.Type}
+	args := []any{clip.ID, clip.Hash, clip.Type, clip.Name, clip.Name}
 	if data != nil {
 		cols, extra = "c.data", " AND octet_length(c.data)<=?"
 		args = append(args, limit)
 		dest = data
 	}
-	err := db.QueryRowContext(ctx, "SELECT "+cols+` FROM clips c WHERE `+quickVisible+` AND c.id=?
-	AND coalesce(c.content_hash,'')=? AND coalesce(c.filename,'')=? AND c.content_type=?`+extra, args...).Scan(dest)
+	err := db.QueryRowContext(ctx, "SELECT "+cols+quickPasteRevisionSQL+extra, args...).Scan(dest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrQuickPasteChanged
 	}
@@ -152,8 +181,9 @@ func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip) error {
 		}
 	} else {
 		// Reclaim invisible slots without disclosing their names or renumbering.
-		if _, err := tx.ExecContext(ctx, `UPDATE quick_paste SET slot=NULL WHERE slot IS NOT NULL AND clip_id NOT IN
-			(SELECT c.id FROM clips c INDEXED BY `+clipListingIndex+` WHERE `+quickVisible+`)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE quick_paste SET slot=NULL WHERE slot IS NOT NULL AND clip_id NOT IN (
+			SELECT c.id FROM clips c INDEXED BY `+clipListingIndex+`
+			WHERE c.id IN (SELECT clip_id FROM quick_paste WHERE slot IS NOT NULL) AND `+quickVisibleByID+`)`); err != nil {
 			return err
 		}
 		var slot int
@@ -173,11 +203,16 @@ func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip) error {
 	return tx.Commit()
 }
 
+// A one-ID range lets SQLite seek (content_hash, rowid) in the covering
+// hash index. With id=? it prefers the blob table even when the index
+// exists. The range still visits just one row if the index is missing.
+const recordQuickPasteSQL = `INSERT INTO quick_paste(clip_id,uses,last_used)
+	SELECT id,1,unixepoch() FROM clips WHERE id BETWEEN ?1 AND ?1 AND content_hash=?2
+	ON CONFLICT(clip_id) DO UPDATE SET uses=uses+1,last_used=excluded.last_used`
+
 // RecordQuickPaste updates the rank of the revision successfully copied.
 func (a *App) RecordQuickPaste(clip QuickPasteClip) error {
-	_, err := a.db.Exec(`INSERT INTO quick_paste(clip_id,uses,last_used)
-		SELECT id,1,unixepoch() FROM clips WHERE id=? AND content_hash=?
-		ON CONFLICT(clip_id) DO UPDATE SET uses=uses+1,last_used=excluded.last_used`, clip.ID, clip.Hash)
+	_, err := a.db.Exec(recordQuickPasteSQL, clip.ID, clip.Hash)
 	return err
 }
 

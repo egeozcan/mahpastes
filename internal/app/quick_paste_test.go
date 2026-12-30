@@ -75,6 +75,91 @@ func TestQuickPasteSearch(t *testing.T) {
 	}
 }
 
+// The newest visible page only bounds the work. Older pins, usage and
+// timestamps that sort differently as strings must still reach the picker.
+func TestQuickPasteOpenBeyondNewestPage(t *testing.T) {
+	a := quickLibrary(t)
+	root := createTestTag(t, a.db, "private", "#111111")
+	child := createTestTag(t, a.db, "private/work", "#111111")
+	if err := a.SetHiddenTags([]int64{root}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 100)
+		INSERT INTO clips(id, filename, content_type, data, created_at)
+		SELECT i, printf('clip-%d',i), 'text/plain', X'61', '2026-01-01 12:00:00' FROM n;
+		UPDATE clips SET created_at='2026-01-01 06:00:00-08:00' WHERE id=1;
+		UPDATE clips SET created_at=NULL WHERE id=2;
+		UPDATE clips SET created_at='2026-01-01 12:00:00.100' WHERE id=4;
+		UPDATE clips SET created_at='2026-01-01 12:00:00.800' WHERE id>=94;
+		UPDATE clips SET is_archived=1 WHERE id IN (95,96);
+		UPDATE clips SET expires_at='2001-01-01' WHERE id IN (97,98);
+		INSERT INTO quick_paste(clip_id,slot,uses,last_used) VALUES
+			(2,4,0,0), (3,NULL,3,0), (95,1,0,0), (97,2,0,0), (99,3,0,0);
+		INSERT INTO clip_tags(clip_id,tag_id) VALUES(99,?),(100,?);`, child, root); err != nil {
+		t.Fatal(err)
+	}
+	rows := qpSearch(t, a, "")
+	// Newest, eligible pin, a three-hour boost, 14:00 UTC, then all
+	// the noon clips tied to the second and ordered by descending ID.
+	want := []int64{94, 2, 3, 1}
+	for id := int64(93); len(want) < QuickPasteLimit+1; id-- {
+		want = append(want, id)
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d", len(rows), len(want))
+	}
+	for i, id := range want {
+		if rows[i].ID != id {
+			t.Fatalf("picker row %d: got %d, want %d", i, rows[i].ID, id)
+		}
+	}
+}
+
+func TestQuickPasteRevisionIndexes(t *testing.T) {
+	a := quickLibrary(t)
+	check := func() {
+		t.Helper()
+		if past := clipsColumnsReadPastBlob(t, a.db, "SELECT 1"+quickPasteRevisionSQL, 1, "h0", "text/plain", "f000", "f000"); len(past) != 0 {
+			t.Errorf("checking revision reads past blob: %v", past)
+		}
+		if past := clipsColumnsReadPastBlob(t, a.db, recordQuickPasteSQL, 1, "h0"); len(past) != 0 {
+			t.Errorf("recording usage reads past blob: %v", past)
+		}
+	}
+	check()
+	seedAndAnalyze(t, a, []int64{createTestTag(t, a.db, "work", "#111111")})
+	check()
+}
+
+func TestQuickPasteUnnamedClips(t *testing.T) {
+	a := quickLibrary(t)
+	if _, err := a.db.Exec(`INSERT INTO clips(filename,content_type,data,content_hash)
+		VALUES(NULL,'text/plain',X'61','hash'),('','text/plain',X'61','hash');
+		DROP INDEX idx_clips_content_hash`); err != nil {
+		t.Fatal(err)
+	}
+	rows := qpSearch(t, a, "")
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	for _, row := range rows {
+		if data, _, err := a.QuickPastePayload(t.Context(), row); err != nil || string(data) != "a" {
+			t.Fatalf("unnamed payload: %q, %v", data, err)
+		}
+		if err := a.RecordQuickPaste(row); err != nil {
+			t.Fatal(err)
+		}
+		row.Name = "changed"
+		if err := a.CheckQuickPaste(t.Context(), row); !errors.Is(err, ErrQuickPasteChanged) {
+			t.Fatalf("name mismatch: %v", err)
+		}
+	}
+	if n := scalarInt(t, a.db, "SELECT count(*) FROM quick_paste WHERE uses=1"); n != 2 {
+		t.Fatalf("got %d usage records, want 2", n)
+	}
+}
+
 func TestQuickPasteVisibilityAndRevision(t *testing.T) {
 	a := quickLibrary(t)
 	id := qpInsert(t, a, "private", "text/plain", "secret")
@@ -157,5 +242,20 @@ func TestQuickPasteSlotsAndRanking(t *testing.T) {
 	pin(12)
 	if pick(11).Slot != 1 || pick(12).Slot != 4 {
 		t.Fatal(qpSearch(t, a, ""))
+	}
+	root := createTestTag(t, a.db, "private", "#111111")
+	child := createTestTag(t, a.db, "private/work", "#111111")
+	if _, err := a.db.Exec("INSERT INTO clip_tags VALUES(3,?)", child); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetHiddenTags([]int64{root}); err != nil {
+		t.Fatal(err)
+	}
+	pin(2)
+	if err := a.SetHiddenTags(nil); err != nil {
+		t.Fatal(err)
+	}
+	if pick(2).Slot != 3 || pick(3).Slot != 0 || pick(10).Slot != 2 {
+		t.Fatal("hidden slot was not reclaimed in place")
 	}
 }
