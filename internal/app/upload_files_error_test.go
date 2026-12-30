@@ -57,3 +57,21 @@ func TestUploadFilesReportsFilesItCouldNotStore(t *testing.T) {
 		t.Fatalf("clean batch: ids %v, err %v", ids, err)
 	}
 }
+
+func TestUploadContentTypeDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name, declared, body, want string
+	}{
+		{"json.txt", "text/plain", "\u2002{\"a\":true}\n", "application/json"},
+		{"scalar", "", " 42 ", "application/json"},
+		{"html", "", "\r\n<!DOCTYPE html><html>", "text/html"},
+		{"invalid.json", "text/plain", "{oops", "text/plain"},
+		{"raw.bin", "application/octet-stream", "42", "application/octet-stream"},
+		{"notes.md", "text/plain", "42", "text/markdown"},
+	} {
+		got := newClipUpload(tc.name, tc.declared, []byte(tc.body))
+		if got.contentType != tc.want || string(got.data) != tc.body {
+			t.Errorf("%s: got type %q, body %q, want %q and original body", tc.name, got.contentType, got.data, tc.want)
+		}
+	}
+}

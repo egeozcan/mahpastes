@@ -40,7 +40,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
 	"os"
 	"path"
 	"path/filepath"
@@ -61,9 +60,8 @@ const (
 	// bridge. It does not bound the read: hashing needs every byte regardless.
 	maxImportPreviewBytes = 8 << 20
 
-	// maxImportFileBytes refuses absurd imports. UploadFileAndGetID holds the
-	// decoded bytes plus a ~1.33x base64 copy in memory, and SQLite has its own
-	// blob ceiling, so failing loudly here beats an OOM mid-apply.
+	// Apply holds a whole file in memory and SQLite has its own blob ceiling.
+	// Refuse oversized files before allocating the read buffer.
 	maxImportFileBytes = 512 << 20
 
 	// maxImportEXIFBytes bounds the EXIF read. EXIF lives in the file header,
@@ -578,16 +576,9 @@ func (a *App) EndImportSession() error {
 	return nil
 }
 
-// guessImportContentType mirrors what the import will actually store: the same
-// extension-based guess ReadFileFromPath makes, promoted the same way
-// UploadFileAndGetID promotes it, so the preview's declared type cannot
-// disagree with the resulting clip.
+// Use the same extension and Markdown rules for inspection and import.
 func guessImportContentType(name string) string {
-	ct := mime.TypeByExtension(filepath.Ext(name))
-	if ct == "" {
-		ct = "application/octet-stream"
-	}
-	return cliptype.PromoteMarkdown(name, ct)
+	return cliptype.PromoteMarkdown(name, fileContentType(name))
 }
 
 // ImportInspect gathers everything the review pane shows for one file.
@@ -847,7 +838,7 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 		return
 	}
 
-	fileData, seen, err := readImportFile(abs)
+	data, seen, err := readImportFile(abs)
 	if err != nil {
 		res.Status, res.Error = ImportStatusImportFailed, err.Error()
 		return
@@ -857,10 +848,9 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 	// anyway would put unreviewed content in the library under a decision that
 	// was made about something else — and with import+delete, destroy the
 	// replacement too.
-	importedHash := ""
-	if decoded, decErr := base64.StdEncoding.DecodeString(fileData.Data); decErr == nil {
-		importedHash = computeContentHash(decoded)
-	}
+	name := filepath.Base(abs)
+	contentType := guessImportContentType(name)
+	file := newClipUpload(name, contentType, data)
 
 	if mark, ok := a.reviewedAs(session, d.RelPath); ok {
 		// Hash first: it is decisive where stat data is not, and the bytes are
@@ -868,7 +858,7 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 		// hash for some reason.
 		changed := false
 		if mark.hash != "" {
-			changed = importedHash == "" || importedHash != mark.hash
+			changed = file.hash != mark.hash
 		} else {
 			changed = !sameFileState(mark.info, seen)
 		}
@@ -880,7 +870,7 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 	}
 
 	epoch := a.currentRestoreEpoch()
-	clipID, err := a.UploadFileAndGetID(*fileData)
+	clipID, err := a.uploadFile(file)
 	// A zero clip ID means the row never committed. Trashing on that would
 	// destroy the only copy — the same hard stop ProcessExistingFiles enforces
 	// before it removes a watched file.
@@ -920,14 +910,14 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 	// reacts to clip:created by adding tags would otherwise race the
 	// tree-exclusivity enforcement in AddTagToClip above.
 	//
-	// UploadFileAndGetID deliberately does not emit this — only UploadFiles and
+	// uploadFile deliberately does not emit this — only UploadFiles and
 	// the REST/serve upload paths do, and the watcher substitutes
 	// watch:import_complete. Without it, plugins that subscribe to clip:created
 	// (auto-tagger among them) would never fire for wizard imports.
 	a.emitPluginEvent("clip:created", map[string]interface{}{
 		"id":           clipID,
-		"content_type": fileData.ContentType,
-		"filename":     fileData.Name,
+		"content_type": contentType,
+		"filename":     name,
 	})
 
 	// Delete only when the decision was carried out in full. A tag failure
@@ -944,9 +934,9 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 			res.Status, res.Error = ImportStatusTrashFailed, errRestoredSinceInsert.Error()
 			return
 		}
-		// `seen` and importedHash describe the bytes the clip was actually built
+		// `seen` and file.hash describe the bytes the clip was actually built
 		// from, so this deletes the file that was imported or nothing at all.
-		if err := trashVerified(abs, seen, importedHash); err != nil {
+		if err := trashVerified(abs, seen, file.hash); err != nil {
 			res.Status, res.Error = ImportStatusTrashFailed, err.Error()
 			return
 		}
@@ -954,14 +944,14 @@ func (a *App) applyImportDecision(session *importSession, d ImportDecision, res 
 	}
 }
 
-// readImportFile reads one scanned file into a FileData.
+// readImportFile reads one scanned file from a single open handle.
 //
 // Deliberately not a.ReadFileFromPath: that takes a path and re-opens it, which
 // would reintroduce the swap window resolveSessionPath cannot close on its own.
 // Here the size cap and the regular-file check are both applied to the open
 // handle, so a file that grows or changes type after the check cannot slip
 // past either.
-func readImportFile(abs string) (*FileData, os.FileInfo, error) {
+func readImportFile(abs string) ([]byte, os.FileInfo, error) {
 	f, err := openImportFile(abs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read file: %w", err)
@@ -979,16 +969,16 @@ func readImportFile(abs string) (*FileData, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("file is larger than the %d MB import limit", maxImportFileBytes>>20)
 	}
 
-	// Read one byte past the cap so growth during the read is detected rather
-	// than silently truncated. A plain LimitReader at exactly the cap would
-	// return a short clip that looks successful — and if the decision was
-	// import+delete, the complete original would then be destroyed.
-	data, err := io.ReadAll(io.LimitReader(f, maxImportFileBytes+1))
-	if err != nil {
+	// Allocate once at the checked size, with a sentinel byte to detect growth.
+	// Accept only EOF at exactly that size. The caller may trash the original,
+	// so a short or truncated read must never look like a successful import.
+	data := make([]byte, info.Size()+1)
+	n, err := io.ReadFull(f, data)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return nil, nil, fmt.Errorf("failed to read file: %w", err)
 	}
-	if int64(len(data)) > maxImportFileBytes {
-		return nil, nil, fmt.Errorf("file grew past the %d MB import limit while being read", maxImportFileBytes>>20)
+	if int64(n) != info.Size() {
+		return nil, nil, fmt.Errorf("file changed while it was being read")
 	}
 
 	// Re-stat the same handle. The size and mtime above describe the file as it
@@ -1004,12 +994,7 @@ func readImportFile(abs string) (*FileData, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("file changed while it was being read")
 	}
 
-	name := filepath.Base(abs)
-	return &FileData{
-		Name:        name,
-		ContentType: guessImportContentType(name),
-		Data:        base64.StdEncoding.EncodeToString(data),
-	}, info, nil
+	return data[:n], info, nil
 }
 
 // statImportFile opens a scanned file without following symlinks and returns

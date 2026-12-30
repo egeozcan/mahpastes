@@ -1956,56 +1956,65 @@ const guardedBlobReadAttempts = 3
 // matches textEditCapApplies — a case-sensitive "image/" prefix.
 const clipTextGuardSQL = "(substr(content_type, 1, 6) = 'image/' OR octet_length(data) <= ?)"
 
-// UploadFileAndGetID uploads a single file and returns the clip ID
+// A clipUpload holds the actual bytes and their hash together. Only the Wails
+// boundary needs base64; local imports already have the bytes in memory.
+type clipUpload struct {
+	name, contentType, hash string
+	data                    []byte
+}
+
+func newClipUpload(name, contentType string, data []byte) clipUpload {
+	contentType = cliptype.PromoteMarkdown(name, contentType)
+	if contentType == "text/plain" || contentType == "" {
+		contentType = detectTextType(data, "text/plain")
+	}
+	return clipUpload{name: name, contentType: contentType, hash: computeContentHash(data), data: data}
+}
+
+// detectTextType inspects a view of the bytes. Unmarshalling into a
+// json.RawMessage just to test validity used to copy the entire document.
+func detectTextType(data []byte, fallback string) string {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.HasPrefix(trimmed, []byte("<!DOCTYPE html")) {
+		return "text/html"
+	}
+	if json.Valid(trimmed) {
+		return "application/json"
+	}
+	return fallback
+}
+
+// UploadFileAndGetID uploads a single file and returns the clip ID.
 func (a *App) UploadFileAndGetID(file FileData) (int64, error) {
-	// Decode base64 data
 	data, err := base64.StdEncoding.DecodeString(file.Data)
 	if err != nil {
 		return 0, fmt.Errorf("failed to decode base64 data: %w", err)
 	}
+	return a.uploadFile(newClipUpload(file.Name, file.ContentType, data))
+}
 
-	contentType := cliptype.PromoteMarkdown(file.Name, file.ContentType)
-
-	// Special handling for text
-	if contentType == "text/plain" || contentType == "" {
-		textData := string(data)
-		trimmedText := strings.TrimSpace(textData)
-
-		if strings.HasPrefix(trimmedText, "<!DOCTYPE html") {
-			contentType = "text/html"
-		} else if isJSON(trimmedText) {
-			contentType = "application/json"
-		} else {
-			contentType = "text/plain"
-		}
-	}
-
-	contentHash := computeContentHash(data)
+// Single-file callers handle tagging and plugin events themselves. Tagging
+// is also what publishes the clip to a share, as in UploadFiles.
+func (a *App) uploadFile(file clipUpload) (int64, error) {
 	result, err := a.db.Exec("INSERT INTO clips (content_type, data, filename, content_hash) VALUES (?, ?, ?, ?)",
-		contentType, data, file.Name, contentHash)
+		file.contentType, file.data, file.name, file.hash)
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert into db: %w", err)
 	}
-
 	id, err := result.LastInsertId()
 	if err != nil {
 		return 0, fmt.Errorf("failed to get inserted ID: %w", err)
 	}
-
-	var dupCount int
-	a.db.QueryRow("SELECT COUNT(*) FROM clips WHERE content_hash = ? AND id != ?", contentHash, id).Scan(&dupCount)
-	if dupCount > 0 {
-		a.emitEvent("clip:duplicate", map[string]interface{}{
-			"id":    id,
-			"count": dupCount,
-		})
-	}
-
-	// NOTE: share hook deliberately omitted here — callers tag the clip via
-	// AddTagToClip, which fires OnClipCreated once with the canonical tag
-	// set. See the matching note in UploadFiles.
-
+	a.notifyDuplicates(id, file.hash)
 	return id, nil
+}
+
+func (a *App) notifyDuplicates(id int64, hash string) {
+	var count int
+	a.db.QueryRow("SELECT COUNT(*) FROM clips WHERE content_hash = ? AND id != ?", hash, id).Scan(&count)
+	if count > 0 {
+		a.emitEvent("clip:duplicate", map[string]interface{}{"id": id, "count": count})
+	}
 }
 
 // expiryTimestamp converts a relative minutes-from-now expiry into canonical UTC
@@ -2052,26 +2061,10 @@ func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int
 			continue
 		}
 
-		contentType := cliptype.PromoteMarkdown(file.Name, file.ContentType)
-
-		// Special handling for text
-		if contentType == "text/plain" || contentType == "" {
-			textData := string(data)
-			trimmedText := strings.TrimSpace(textData)
-
-			if strings.HasPrefix(trimmedText, "<!DOCTYPE html") {
-				contentType = "text/html"
-			} else if isJSON(trimmedText) {
-				contentType = "application/json"
-			} else {
-				contentType = "text/plain"
-			}
-		}
-
-		contentHash := computeContentHash(data)
+		clip := newClipUpload(file.Name, file.ContentType, data)
 		epoch := a.currentRestoreEpoch()
 		result, err := a.db.Exec("INSERT INTO clips (content_type, data, filename, expires_at, content_hash) VALUES (?, ?, ?, ?, ?)",
-			contentType, data, file.Name, expiresAt, contentHash)
+			clip.contentType, clip.data, clip.name, expiresAt, clip.hash)
 		if err != nil {
 			log.Printf("Failed to insert into db: %v\n", err)
 			fail(file.Name, err)
@@ -2096,21 +2089,14 @@ func (a *App) UploadFiles(files []FileData, expirationMinutes int, autoTagID int
 		if a.pluginManager != nil {
 			a.emitPluginEvent("clip:created", map[string]interface{}{
 				"id":           clipID,
-				"content_type": contentType,
-				"filename":     file.Name,
+				"content_type": clip.contentType,
+				"filename":     clip.name,
 			})
 		}
 
 		created = append(created, clipID)
 
-		var dupCount int
-		a.db.QueryRow("SELECT COUNT(*) FROM clips WHERE content_hash = ? AND id != ?", contentHash, clipID).Scan(&dupCount)
-		if dupCount > 0 {
-			a.emitEvent("clip:duplicate", map[string]interface{}{
-				"id":    clipID,
-				"count": dupCount,
-			})
-		}
+		a.notifyDuplicates(clipID, clip.hash)
 
 		// NOTE: the share hook intentionally does NOT fire here. Any upload
 		// that needs to be published routes through AddTagToClip (including
@@ -4390,23 +4376,22 @@ func (a *App) DeleteAllTempFiles() error {
 	return a.tempStore.DeleteAll()
 }
 
-// ReadFileFromPath reads a file from disk (for drag-drop)
+func fileContentType(name string) string {
+	if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
+}
+
+// ReadFileFromPath reads a file from disk (for drag-drop).
 func (a *App) ReadFileFromPath(path string) (*FileData, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
-
-	// Detect content type from extension
-	ext := filepath.Ext(path)
-	contentType := mime.TypeByExtension(ext)
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-
 	return &FileData{
 		Name:        filepath.Base(path),
-		ContentType: contentType,
+		ContentType: fileContentType(path),
 		Data:        base64.StdEncoding.EncodeToString(data),
 	}, nil
 }
@@ -4415,12 +4400,6 @@ func (a *App) ReadFileFromPath(path string) (*FileData, error) {
 // identityPolicy must be "takeover", "keep", or "none" (see RestoreBackup).
 func (a *App) ConfirmRestoreBackup(backupPath, identityPolicy string) error {
 	return a.RestoreBackup(backupPath, identityPolicy)
-}
-
-// isJSON checks if a string is valid JSON
-func isJSON(s string) bool {
-	var js json.RawMessage
-	return json.Unmarshal([]byte(s), &js) == nil
 }
 
 // GetWatchedFolders retrieves all watched folders
