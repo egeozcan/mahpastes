@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1027,8 +1028,9 @@ var tagColors = []string{
 
 // clipOrderBy renders a listing's ORDER BY over the page query's derived
 // columns (clipPageSQL), named by prefix: the inner pass sorts the filtered
-// rows, the outer pass re-sorts the page after its join.
-func clipOrderBy(field, sortDir, prefix string) string {
+// rows, the outer pass re-sorts the page after its join. indexed reports
+// whether the listing index already provides this order.
+func clipOrderBy(field, sortDir, prefix string) (order string, indexed bool) {
 	dir := "DESC"
 	if sortDir == "asc" {
 		dir = "ASC"
@@ -1043,18 +1045,18 @@ func clipOrderBy(field, sortDir, prefix string) string {
 		primary = prefix + "content_type"
 	default:
 		// Created order: ties broken by id in the same direction.
-		return fmt.Sprintf("ORDER BY %[1]screated_at %[2]s, %[1]sid %[2]s", prefix, dir)
+		return fmt.Sprintf("ORDER BY %[1]screated_at %[2]s, %[1]sid %[2]s", prefix, dir), true
 	}
-	return fmt.Sprintf("ORDER BY %[2]s %[3]s, %[1]screated_at DESC, %[1]sid DESC", prefix, primary, dir)
+	return fmt.Sprintf("ORDER BY %[2]s %[3]s, %[1]screated_at DESC, %[1]sid DESC", prefix, primary, dir), false
 }
 
 // GetClips retrieves a list of clips for the gallery, optionally filtered by tags
 func (a *App) GetClips(archived bool, tagIDs []int64, hiddenTagIDs []int64, sortField string, sortDir string) ([]ClipPreview, error) {
-	return a.getClipsInternal(archived, tagIDs, hiddenTagIDs, sortField, sortDir, true, nil)
+	return a.getClipsInternal(context.Background(), archived, tagIDs, hiddenTagIDs, sortField, sortDir, true, nil)
 }
 
 func (a *App) GetClipsDirect(archived bool, tagIDs []int64, hiddenTagIDs []int64, sortField string, sortDir string) ([]ClipPreview, error) {
-	return a.getClipsInternal(archived, tagIDs, hiddenTagIDs, sortField, sortDir, false, nil)
+	return a.getClipsInternal(context.Background(), archived, tagIDs, hiddenTagIDs, sortField, sortDir, false, nil)
 }
 
 // clipSearchSpec is a free-text search layered on top of the tag, archive and
@@ -1143,9 +1145,8 @@ func (a *App) searchClips(ctx context.Context, archived bool, tagIDs []int64, hi
 	var clips []ClipPreview
 	err := a.withSearchIndex(ctx, search, func(indexed bool) error {
 		search.Indexed = indexed
-		q := a.buildClipListQuery(archived, tagIDs, hiddenTagIDs, sortField, sortDir, true, &search, false)
 		var err error
-		clips, err = a.queryClipPreviews(ctx, q)
+		clips, err = a.getClipsInternal(ctx, archived, tagIDs, hiddenTagIDs, sortField, sortDir, true, &search)
 		return err
 	})
 	return clips, err
@@ -1265,7 +1266,8 @@ func (a *App) GetFolderClips(archived bool, tagID int64, sortField string, sortD
 
 // GetUntaggedClips returns clips that have no tags at all.
 func (a *App) GetUntaggedClips(archived bool, hiddenTagIDs []int64, sortField string, sortDir string) ([]ClipPreview, error) {
-	return a.getClipsInternal(archived, nil, hiddenTagIDs, sortField, sortDir, false, nil, true)
+	q := clipFilterScope{}.listQuery(archived, sortField, sortDir, nil, true)
+	return a.queryClipPreviews(context.Background(), q)
 }
 
 // ClipListRequest names one page of a gallery listing. Mode picks which of the
@@ -1370,32 +1372,34 @@ func (a *App) listClipsPageUsing(ctx context.Context, req ClipListRequest, conte
 		narrow = &clipSearchSpec{Query: req.Query, InContent: req.SearchContent, Indexed: indexed}
 	}
 
-	var q clipListQuery
+	var scope clipFilterScope
 	switch req.Mode {
 	case "folder":
 		// The folder can vanish while it is open (orphan auto-delete, another
 		// client); it lists as empty rather than as an error.
-		var exists int
-		if err := a.db.QueryRow(`SELECT 1 FROM tags WHERE id = ?`, req.FolderTagID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-			return ClipPage{Clips: []ClipPreview{}, Offset: offset}, nil
-		} else if err != nil {
-			return ClipPage{}, fmt.Errorf("failed to find tag %d: %w", req.FolderTagID, err)
-		}
 		descendantIDs, err := a.getDescendantTagIDs(req.FolderTagID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ClipPage{Clips: []ClipPreview{}, Offset: offset}, nil
+		}
 		if err != nil {
 			return ClipPage{}, err
 		}
-		q = folderClipScope(req.FolderTagID, descendantIDs).listQuery(req.Archived, req.SortField, req.SortDir, narrow, false)
+		scope = folderClipScope(req.FolderTagID, descendantIDs)
 	case "untagged":
-		q = a.buildClipListQuery(req.Archived, nil, req.HiddenTagIDs, req.SortField, req.SortDir, false, narrow, true)
-	case "search":
-		q = a.buildClipListQuery(req.Archived, req.TagIDs, req.HiddenTagIDs, req.SortField, req.SortDir, true,
-			&clipSearchSpec{Query: req.Query, InContent: req.SearchContent, Indexed: indexed}, false)
-	case "", "all":
-		q = a.buildClipListQuery(req.Archived, req.TagIDs, req.HiddenTagIDs, req.SortField, req.SortDir, true, nil, false)
+		// Untagged clips cannot carry any hidden tag.
+	case "", "all", "search":
+		var err error
+		scope, err = a.buildClipFilterScope(ctx, req.TagIDs, req.HiddenTagIDs, true)
+		if err != nil {
+			return ClipPage{}, err
+		}
+		if req.Mode != "search" {
+			narrow = nil
+		}
 	default:
 		return ClipPage{}, fmt.Errorf("unknown listing mode %q", req.Mode)
 	}
+	q := scope.listQuery(req.Archived, req.SortField, req.SortDir, narrow, req.Mode == "untagged")
 	if contentType != "" {
 		q.where += "\n\t\t  AND c.content_type = ?"
 		q.args = append(q.args, contentType)
@@ -1430,59 +1434,57 @@ type HiddenClipInfo struct {
 // hidden anti-join flipped into a requirement.
 func (a *App) GetHiddenClipInfo(archived bool, tagIDs []int64, hiddenTagIDs []int64) (HiddenClipInfo, error) {
 	info := HiddenClipInfo{Tags: []string{}}
+	if len(hiddenTagIDs) == 0 {
+		return info, nil
+	}
 
-	scope := a.buildClipFilterScope(tagIDs, hiddenTagIDs, true)
+	scope, err := a.buildClipFilterScope(context.Background(), tagIDs, hiddenTagIDs, true)
+	if err != nil {
+		return info, err
+	}
 	if len(scope.effectiveHidden) == 0 {
 		return info, nil
 	}
 
-	conditions, args := scope.conditions(archived, true)
-	where := strings.Join(conditions, "\n\t\t  AND ")
-
-	if err := a.db.QueryRow(hiddenClipCountSQL(where), args...).Scan(&info.Count); err != nil {
-		return info, fmt.Errorf("failed to count hidden clips: %w", err)
-	}
-	if info.Count == 0 {
-		return info, nil
-	}
-
-	// Name the hidden tags actually responsible, not every hidden tag.
-	hiddenIn := strings.TrimSuffix(strings.Repeat("?,", len(scope.effectiveHidden)), ",")
-	nameArgs := append([]interface{}{}, args...)
-	for _, id := range scope.effectiveHidden {
-		nameArgs = append(nameArgs, id)
-	}
-	rows, err := a.db.Query(hiddenClipTagsSQL(where, hiddenIn), nameArgs...)
+	query, args := scope.hiddenClipInfoQuery(archived)
+	rows, err := a.db.Query(query, args...)
 	if err != nil {
-		return info, fmt.Errorf("failed to list hidden tags: %w", err)
+		return info, fmt.Errorf("failed to query hidden clips: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			continue
+		var name sql.NullString
+		if err := rows.Scan(&name, &info.Count); err != nil {
+			return info, fmt.Errorf("failed to read hidden clips: %w", err)
 		}
-		info.Tags = append(info.Tags, name)
+		if name.Valid {
+			info.Tags = append(info.Tags, name.String)
+		}
 	}
 	return info, rows.Err()
 }
 
-func hiddenClipCountSQL(where string) string {
-	return fmt.Sprintf("SELECT COUNT(*) FROM clips c INDEXED BY "+clipListingIndex+" WHERE %s", where)
-}
-
-// hiddenClipTagsSQL names the hidden tags carried by the clips where selects.
-// The clips filter is an IN subquery so it runs off a covering listing index;
-// joined, the planner may look each clip up in the table, and expires_at is
-// stored after the data blob.
-func hiddenClipTagsSQL(where, hiddenIn string) string {
-	return fmt.Sprintf(`
-		SELECT DISTINCT t.name
-		FROM clip_tags ct
-		INNER JOIN tags t ON t.id = ct.tag_id
-		WHERE ct.clip_id IN (SELECT c.id FROM clips c INDEXED BY `+clipListingIndex+` WHERE %s)
-		  AND t.id IN (%s)
-		ORDER BY t.name`, where, hiddenIn)
+// Filter the library once, then use the same IDs for the count and names.
+// Each clip counts once even if several of its tags are hidden. CROSS JOIN
+// and unary + keep the name lookup on each clip's own memberships instead
+// of probing every hidden tag for every matching clip.
+func (scope clipFilterScope) hiddenClipInfoQuery(archived bool) (string, []any) {
+	hiddenIDs, _ := json.Marshal(scope.effectiveHidden)
+	scope.effectiveHidden = nil // apply this set as a requirement below
+	conditions, args := scope.conditions(archived)
+	query := `
+		WITH hidden_tags(id) AS MATERIALIZED (SELECT value FROM json_each(?)),
+		hidden AS MATERIALIZED (
+			SELECT c.id FROM clips c INDEXED BY ` + clipListingIndex + `
+			WHERE ` + strings.Join(conditions, "\n\t\t\t  AND ") + `
+			  AND c.id IN (SELECT clip_id FROM clip_tags WHERE tag_id IN (SELECT id FROM hidden_tags))
+		)
+		SELECT DISTINCT t.name, (SELECT COUNT(*) FROM hidden)
+		FROM hidden h CROSS JOIN clip_tags ct ON ct.clip_id = h.id
+		LEFT JOIN tags t ON t.id = ct.tag_id
+		WHERE +ct.tag_id IN (SELECT id FROM hidden_tags)
+		ORDER BY t.name`
+	return query, append([]any{string(hiddenIDs)}, args...)
 }
 
 // tagFilterGroup is one active tag filter, expanded to the tag IDs that satisfy
@@ -1500,8 +1502,7 @@ type clipFilterScope struct {
 }
 
 // A folder already has its complete set of descendants. Re-expanding each
-// of them as a hidden tag would issue two more queries per descendant and
-// repeat the deeper IDs once per ancestor.
+// of them as a hidden tag would repeat deeper IDs once per ancestor.
 func folderClipScope(id int64, descendants []int64) clipFilterScope {
 	return clipFilterScope{
 		filterGroups:    []tagFilterGroup{{ids: []int64{id}}},
@@ -1509,74 +1510,104 @@ func folderClipScope(id int64, descendants []int64) clipFilterScope {
 	}
 }
 
+// Resolve roots and descendants together. Only a combination of active and
+// hidden filters needs names to reveal ancestors. json_each keeps the bind
+// count constant even for many hidden folders.
+var clipFilterTagsSQL = `
+	SELECT id, id, name FROM tags WHERE id IN (SELECT value FROM json_each(?))
+	UNION ALL
+	SELECT p.id, t.id, CASE WHEN ? THEN t.name END FROM tags p
+	CROSS JOIN tags t ON ` + underTagColSQL("t.name", "p.name") + `
+	WHERE p.id IN (SELECT value FROM json_each(?))`
+
+func (a *App) clipFilterTags(ctx context.Context, tagIDs, hiddenTagIDs []int64, expandFilters bool) (map[int64][]int64, map[int64]string, error) {
+	roots := slices.Concat(hiddenTagIDs, tagIDs)
+	expand := roots
+	if !expandFilters {
+		expand = hiddenTagIDs
+	}
+	if len(expand) == 0 {
+		return nil, nil, nil
+	}
+	needNames := len(tagIDs) > 0 && len(hiddenTagIDs) > 0
+	var rootNames any
+	if needNames {
+		rootIDs, _ := json.Marshal(roots)
+		rootNames = string(rootIDs)
+	}
+	expandIDs, _ := json.Marshal(expand)
+	rows, err := a.db.QueryContext(ctx, clipFilterTagsSQL, rootNames, needNames, string(expandIDs))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to query tag filters: %w", err)
+	}
+	defer rows.Close()
+	// Include the requested ID even when it no longer exists, so a filter
+	// for a deleted tag still matches nothing.
+	subtrees := make(map[int64][]int64, len(expand))
+	for _, id := range expand {
+		subtrees[id] = []int64{id}
+	}
+	names := make(map[int64]string)
+	var root, id int64
+	var name sql.NullString
+	for rows.Next() {
+		if err := rows.Scan(&root, &id, &name); err != nil {
+			return nil, nil, fmt.Errorf("failed to read tag filter: %w", err)
+		}
+		if name.Valid {
+			names[id] = name.String
+		}
+		if root != id {
+			subtrees[root] = append(subtrees[root], id)
+		}
+	}
+	return subtrees, names, rows.Err()
+}
+
 // buildClipFilterScope resolves active filters and hidden tags into the ID sets
 // the clip queries run on. Shared by the listing query and the hidden-clip
 // counter so the "N hidden" note can never disagree with the list it sits under.
-func (a *App) buildClipFilterScope(tagIDs []int64, hiddenTagIDs []int64, expandFilters bool) clipFilterScope {
-	// Expand hidden tags to include descendants (always, regardless of expandFilters)
-	expandedHidden := make([]int64, 0, len(hiddenTagIDs))
-	for _, tagID := range hiddenTagIDs {
-		expandedHidden = append(expandedHidden, tagID)
-		descendants, err := a.getDescendantTagIDs(tagID)
-		if err == nil {
-			expandedHidden = append(expandedHidden, descendants...)
-		}
+func (a *App) buildClipFilterScope(ctx context.Context, tagIDs, hiddenTagIDs []int64, expandFilters bool) (clipFilterScope, error) {
+	var scope clipFilterScope
+	subtrees, names, err := a.clipFilterTags(ctx, tagIDs, hiddenTagIDs, expandFilters)
+	if err != nil {
+		return scope, err
 	}
 
-	// Build expanded filter groups (one per original tag filter)
-	var filterGroups []tagFilterGroup
-	// Collect all filter IDs (expanded) for effective hidden computation
-	allFilterIDs := make(map[int64]bool)
-	for _, tagID := range tagIDs {
-		group := tagFilterGroup{ids: []int64{tagID}}
-		allFilterIDs[tagID] = true
-		if expandFilters {
-			descendants, err := a.getDescendantTagIDs(tagID)
-			if err == nil {
-				group.ids = append(group.ids, descendants...)
-				for _, d := range descendants {
-					allFilterIDs[d] = true
-				}
+	revealed := make(map[int64]bool)
+	ancestors := make(map[string]bool)
+	for _, id := range tagIDs {
+		ids := subtrees[id]
+		if !expandFilters {
+			ids = []int64{id}
+		}
+		scope.filterGroups = append(scope.filterGroups, tagFilterGroup{ids: ids})
+		if len(hiddenTagIDs) > 0 {
+			for _, visible := range ids {
+				revealed[visible] = true
 			}
-		}
-		filterGroups = append(filterGroups, group)
-	}
-
-	if len(expandedHidden) == 0 {
-		return clipFilterScope{filterGroups: filterGroups}
-	}
-
-	// Also mark ancestors of active filter tags so they are not hidden.
-	// This ensures filtering by a subtag of a hidden parent reveals clips correctly.
-	for _, tagID := range tagIDs {
-		var tagName string
-		if err := a.db.QueryRow("SELECT name FROM tags WHERE id = ?", tagID).Scan(&tagName); err != nil {
-			continue
-		}
-		for _, ancestor := range getAncestorTagNames(tagName) {
-			var ancestorID int64
-			if err := a.db.QueryRow("SELECT id FROM tags WHERE name = ?", ancestor).Scan(&ancestorID); err == nil {
-				allFilterIDs[ancestorID] = true
+			for _, name := range getAncestorTagNames(names[id]) {
+				ancestors[name] = true
 			}
 		}
 	}
-
-	// Compute effective hidden tags: remove any that are in active filters, their descendants, or their ancestors
-	effectiveHidden := make([]int64, 0)
-	for _, id := range expandedHidden {
-		if !allFilterIDs[id] {
-			effectiveHidden = append(effectiveHidden, id)
-			allFilterIDs[id] = true // overlapping hidden subtrees
+	for _, root := range hiddenTagIDs {
+		for _, id := range subtrees[root] {
+			if !revealed[id] && !ancestors[names[id]] {
+				scope.effectiveHidden = append(scope.effectiveHidden, id)
+				revealed[id] = true // overlapping hidden subtrees
+			}
 		}
 	}
-
-	return clipFilterScope{filterGroups: filterGroups, effectiveHidden: effectiveHidden}
+	return scope, nil
 }
 
-func (a *App) getClipsInternal(archived bool, tagIDs []int64, hiddenTagIDs []int64, sortField string, sortDir string, expandFilters bool, search *clipSearchSpec, untaggedOnly ...bool) ([]ClipPreview, error) {
-	wantUntagged := len(untaggedOnly) > 0 && untaggedOnly[0]
-	q := a.buildClipListQuery(archived, tagIDs, hiddenTagIDs, sortField, sortDir, expandFilters, search, wantUntagged)
-	return a.queryClipPreviews(context.Background(), q)
+func (a *App) getClipsInternal(ctx context.Context, archived bool, tagIDs, hiddenTagIDs []int64, sortField, sortDir string, expandFilters bool, search *clipSearchSpec) ([]ClipPreview, error) {
+	scope, err := a.buildClipFilterScope(ctx, tagIDs, hiddenTagIDs, expandFilters)
+	if err != nil {
+		return nil, err
+	}
+	return a.queryClipPreviews(ctx, scope.listQuery(archived, sortField, sortDir, search, false))
 }
 
 // clipListQuery is a gallery listing's WHERE clause, its arguments and its
@@ -1589,19 +1620,10 @@ type clipListQuery struct {
 	totalExpr string // count over the same filtered rows, or 0 for an unpaged call
 }
 
-func (a *App) buildClipListQuery(archived bool, tagIDs []int64, hiddenTagIDs []int64, sortField string, sortDir string, expandFilters bool, search *clipSearchSpec, wantUntagged bool) clipListQuery {
-	// Untagged clips cannot carry any hidden tag.
-	var scope clipFilterScope
-	if !wantUntagged {
-		scope = a.buildClipFilterScope(tagIDs, hiddenTagIDs, expandFilters)
-	}
-	return scope.listQuery(archived, sortField, sortDir, search, wantUntagged)
-}
-
 // Build each group's clip IDs once using the (tag_id, clip_id) index.
 // A correlated EXISTS instead probes every tag in the group for every
 // clip. clip_tags.clip_id is NOT NULL, so NOT IN is safe here.
-func (scope clipFilterScope) conditions(archived, onlyHidden bool) ([]string, []any) {
+func (scope clipFilterScope) conditions(archived bool) ([]string, []any) {
 	conds := []string{"c.is_archived = ?", "(c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)"}
 	args := []any{archived}
 	addGroup := func(ids []int64, op string) {
@@ -1615,38 +1637,42 @@ func (scope clipFilterScope) conditions(archived, onlyHidden bool) ([]string, []
 		addGroup(group.ids, "IN")
 	}
 	if len(scope.effectiveHidden) > 0 {
-		if onlyHidden {
-			addGroup(scope.effectiveHidden, "IN")
-		} else {
-			addGroup(scope.effectiveHidden, "NOT IN")
-		}
+		addGroup(scope.effectiveHidden, "NOT IN")
 	}
 	return conds, args
 }
 
 func (scope clipFilterScope) listQuery(archived bool, sortField, sortDir string, search *clipSearchSpec, wantUntagged bool) clipListQuery {
-	conds, args := scope.conditions(archived, false)
+	conds, args := scope.conditions(archived)
 	if wantUntagged {
 		conds = append(conds, "c.id NOT IN (SELECT clip_id FROM clip_tags)")
 	}
+	searchClause, searchArgs := buildClipSearchClause(search)
+	if searchClause != "" {
+		conds = append(conds, strings.TrimPrefix(strings.TrimSpace(searchClause), "AND "))
+		args = append(args, searchArgs...)
+	}
+	order, indexed := clipOrderBy(sortField, sortDir, "f.")
+	pageOrder, _ := clipOrderBy(sortField, sortDir, "page.")
 	// A scalar count lets the page stop at LIMIT in index order. Keep
 	// selective filters and searches single-pass: even finding the first
 	// page can require scanning the entire library (including clip bytes).
 	totalExpr := "(SELECT COUNT(*) FROM filtered)"
-	if len(scope.filterGroups) > 0 || wantUntagged {
+	if len(scope.filterGroups) > 0 || wantUntagged || searchClause != "" {
 		totalExpr = "COUNT(*) OVER ()"
-	}
-	if searchClause, searchArgs := buildClipSearchClause(search); searchClause != "" {
-		totalExpr = "COUNT(*) OVER ()"
-		conds = append(conds, strings.TrimPrefix(strings.TrimSpace(searchClause), "AND "))
-		args = append(args, searchArgs...)
+		if indexed {
+			// Give the window the page's order so SQLite can reuse the index
+			// instead of sorting every match again. With ORDER BY the default
+			// frame is a running count, so explicitly count the entire set.
+			totalExpr = "COUNT(*) OVER (" + order + " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"
+		}
 	}
 
 	return clipListQuery{
 		where:     strings.Join(conds, "\n\t\t  AND "),
 		args:      args,
-		order:     clipOrderBy(sortField, sortDir, "f."),
-		pageOrder: clipOrderBy(sortField, sortDir, "page."),
+		order:     order,
+		pageOrder: pageOrder,
 		totalExpr: totalExpr,
 	}
 }
@@ -2451,16 +2477,23 @@ func (a *App) MergeDuplicates(clipID int64) error {
 	return nil
 }
 
-// GetDuplicateGroups returns all groups of clips that share the same content hash
+// First find repeated hashes in hash order. Only those groups need sorting
+// for the filename/type summary. Read that metadata from the covering index:
+// the table stores filename after data, so looking it up for every group
+// (even the singletons) used to read through the library's media.
+const duplicateGroupsSQL = `
+	SELECT content_hash, MIN(filename), MIN(content_type), COUNT(*) AS cnt, MIN(id)
+	FROM clips INDEXED BY ` + clipFilenameIndex + `
+	WHERE content_hash IN (
+		SELECT content_hash FROM clips WHERE content_hash != ''
+		GROUP BY content_hash HAVING COUNT(*) > 1
+	)
+	GROUP BY content_hash
+	ORDER BY cnt DESC, content_hash`
+
+// GetDuplicateGroups returns all groups of clips that share the same content hash.
 func (a *App) GetDuplicateGroups() ([]DuplicateGroup, error) {
-	rows, err := a.db.Query(`
-		SELECT content_hash, MIN(filename) as filename, MIN(content_type) as content_type, COUNT(*) as cnt, MIN(id) as oldest_id
-		FROM clips
-		WHERE content_hash != ''
-		GROUP BY content_hash
-		HAVING cnt > 1
-		ORDER BY cnt DESC
-	`)
+	rows, err := a.db.Query(duplicateGroupsSQL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query duplicate groups: %w", err)
 	}
@@ -3305,19 +3338,29 @@ func (a *App) RemoveEmptyTags() (int, error) {
 
 // GetTags retrieves all tags with usage counts
 func (a *App) GetTags() ([]Tag, error) {
-	rows, err := a.db.Query(`
-		SELECT t.id, t.name, t.color, COUNT(ct.clip_id) as count
-		FROM tags t
-		LEFT JOIN clip_tags ct ON t.id = ct.tag_id
-		GROUP BY t.id
-		ORDER BY t.name
-	`)
+	return a.tagsWithCounts(nil)
+}
+
+// Count each tag's memberships directly in idx_clip_tags_tag. This lets
+// SQLite walk the name index in display order without grouping and sorting
+// the joined rows. A parent limits the result to its strict descendants.
+func (a *App) tagsWithCounts(parent *string) ([]Tag, error) {
+	query := `
+		SELECT t.id, t.name, t.color,
+		       (SELECT COUNT(*) FROM clip_tags ct WHERE ct.tag_id = t.id)
+		FROM tags t`
+	var args []any
+	if parent != nil {
+		query += " WHERE " + underTagSQL("t.name")
+		args = []any{*parent, *parent}
+	}
+	rows, err := a.db.Query(query+" ORDER BY t.name", args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query tags: %w", err)
 	}
 	defer rows.Close()
 
-	var tags []Tag
+	tags := []Tag{}
 	for rows.Next() {
 		var tag Tag
 		if err := rows.Scan(&tag.ID, &tag.Name, &tag.Color, &tag.Count); err != nil {
@@ -3327,10 +3370,7 @@ func (a *App) GetTags() ([]Tag, error) {
 		tags = append(tags, tag)
 	}
 
-	if tags == nil {
-		tags = []Tag{}
-	}
-	return tags, nil
+	return tags, rows.Err()
 }
 
 // AddTagToClip adds a tag to a clip
@@ -3734,28 +3774,33 @@ func (a *App) deleteTagIfOrphaned(tagID int64) {
 	a.emitEvent("tag:deleted", map[string]any{"id": tagID, "name": name, "auto": true})
 }
 
-// getDescendantTagIDs returns all tag IDs whose names are descendants of the
-// given tag (i.e., names matching parentName + "/%").
+// A LEFT JOIN distinguishes a missing folder (no rows) from a leaf (one
+// NULL row), and reads the parent and descendants in one snapshot.
 func (a *App) getDescendantTagIDs(tagID int64) ([]int64, error) {
-	var parentName string
-	err := a.db.QueryRow("SELECT name FROM tags WHERE id = ?", tagID).Scan(&parentName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find tag %d: %w", tagID, err)
-	}
-
-	rows, err := a.db.Query("SELECT id FROM tags WHERE "+underTagSQL("name"), parentName, parentName)
+	rows, err := a.db.Query(`
+		SELECT t.id FROM tags p LEFT JOIN tags t ON `+underTagColSQL("t.name", "p.name")+`
+		WHERE p.id = ?`, tagID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query descendant tags: %w", err)
 	}
 	defer rows.Close()
 
 	var ids []int64
+	var id sql.NullInt64
 	for rows.Next() {
-		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return nil, fmt.Errorf("failed to scan descendant tag id: %w", err)
 		}
-		ids = append(ids, id)
+		if !id.Valid {
+			return nil, nil
+		}
+		ids = append(ids, id.Int64)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("failed to find tag %d: %w", tagID, sql.ErrNoRows)
 	}
 	return ids, nil
 }
@@ -3768,39 +3813,16 @@ func (a *App) getChildTags(tagID int64) ([]Tag, error) {
 		return nil, fmt.Errorf("failed to find tag %d: %w", tagID, err)
 	}
 
-	rows, err := a.db.Query(`
-		SELECT t.id, t.name, t.color, COUNT(ct.clip_id) as count
-		FROM tags t
-		LEFT JOIN clip_tags ct ON t.id = ct.tag_id
-		WHERE `+underTagSQL("t.name")+`
-		GROUP BY t.id
-		ORDER BY t.name
-	`, parentName, parentName)
+	descendants, err := a.tagsWithCounts(&parentName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query child tags: %w", err)
-	}
-	defer rows.Close()
-
-	var descendants []Tag
-	for rows.Next() {
-		var tag Tag
-		if err := rows.Scan(&tag.ID, &tag.Name, &tag.Color, &tag.Count); err != nil {
-			log.Printf("Failed to scan child tag: %v", err)
-			continue
-		}
-		descendants = append(descendants, tag)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read child tags: %w", err)
 	}
 
 	// A child is a descendant whose nearest *existing* ancestor is this tag.
 	// Deleting a mid-level tag (a/b) leaves its descendants (a/b/c) behind;
 	// they show under a, whose folder count already includes them, rather
 	// than becoming unreachable from folder mode.
-	children := []Tag{}
-	children = append(children, filterByNearestAncestor(descendants, parentName)...)
-	return children, nil
+	return filterByNearestAncestor(descendants, parentName), nil
 }
 
 // filterByNearestAncestor returns the tags in candidates whose nearest
@@ -3816,7 +3838,7 @@ func filterByNearestAncestor(candidates []Tag, parent string) []Tag {
 	for _, t := range candidates {
 		existing[t.Name] = true
 	}
-	var out []Tag
+	out := []Tag{}
 	for _, t := range candidates {
 		if nearestExistingAncestor(t.Name, existing) == parent {
 			out = append(out, t)
@@ -3840,34 +3862,11 @@ func nearestExistingAncestor(name string, existing map[string]bool) string {
 // every root tag, plus any tag whose ancestors were all deleted (p/q once p
 // is gone), which would otherwise be unreachable from folder mode.
 func (a *App) getTopLevelTags() ([]Tag, error) {
-	rows, err := a.db.Query(`
-		SELECT t.id, t.name, t.color, COUNT(ct.clip_id) as count
-		FROM tags t
-		LEFT JOIN clip_tags ct ON t.id = ct.tag_id
-		GROUP BY t.id
-		ORDER BY t.name
-	`)
+	all, err := a.GetTags()
 	if err != nil {
 		return nil, fmt.Errorf("failed to query top-level tags: %w", err)
 	}
-	defer rows.Close()
-
-	var all []Tag
-	for rows.Next() {
-		var tag Tag
-		if err := rows.Scan(&tag.ID, &tag.Name, &tag.Color, &tag.Count); err != nil {
-			log.Printf("Failed to scan top-level tag: %v", err)
-			continue
-		}
-		all = append(all, tag)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read top-level tags: %w", err)
-	}
-
-	tags := []Tag{}
-	tags = append(tags, filterByNearestAncestor(all, "")...)
-	return tags, nil
+	return filterByNearestAncestor(all, ""), nil
 }
 
 // getDescendantClipCount returns the number of distinct clips tagged with the

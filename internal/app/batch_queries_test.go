@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -164,8 +165,64 @@ func TestFolderPageExpandsDescendantsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkQueryBudget(t, 5) // existence, name, descendants, page, tags
+	checkQueryBudget(t, 3) // descendants, page, tags
 	if page.Total != 1 || len(page.Clips) != 1 || page.Clips[0].ID != 2 {
 		t.Fatalf("folder page: %+v", page)
+	}
+}
+
+// Ancestors of the active tag are revealed, but its siblings and other
+// hidden trees still hide clips. Direct filters reveal only the exact tag
+// and its ancestors. Include overlapping trees and legacy multi-level tags.
+func TestGalleryFilterExpansionBatchesSubtrees(t *testing.T) {
+	a := recordingLibrary(t)
+	names := insertTagNames(t, a, "雪%_", "雪%_/a", "雪%_/a/b", "雪%_/a/b/c",
+		"雪%_/other", "雪%_0/a", "private", "private/sub")
+	active := []int64{1, names["雪%_/a/b"]}
+	hidden := []int64{names["雪%_"], names["雪%_/a"], names["雪%_/a/b/c"],
+		names["private"], names["private/sub"], names["雪%_"], 99999}
+	for i, tags := range [][]string{
+		{"雪%_/a/b", "雪%_"},
+		{"雪%_/a/b", "雪%_/other", "private/sub"},
+		{"雪%_/a/b/c", "private/sub"},
+		{"雪%_/a/b", "雪%_/a/b/c"},
+		{"雪%_/a/b/c"},
+		{"雪%_/a/b", "雪%_/a"},
+		{"雪%_/a/b", "雪%_0/a"},
+	} {
+		for _, tag := range tags {
+			tagClip(t, a.db, int64(i+1), names[tag])
+		}
+	}
+	ids := func(clips []ClipPreview) []int64 {
+		var got []int64
+		for _, c := range clips {
+			got = append(got, c.ID)
+		}
+		return got
+	}
+	resetRecordedStatements()
+	page, err := a.ListClipsPage(ClipListRequest{TagIDs: active, HiddenTagIDs: hidden, SortDir: "asc"})
+	checkQueryBudget(t, 3) // scope, page, tags
+	if err != nil || page.Total != 5 || !slices.Equal(ids(page.Clips), []int64{1, 4, 5, 6, 7}) {
+		t.Fatalf("expanded page: %v, total %d, error %v", ids(page.Clips), page.Total, err)
+	}
+	resetRecordedStatements()
+	direct, err := a.GetClipsDirect(false, active, hidden, "created", "asc")
+	checkQueryBudget(t, 3)
+	if err != nil || !slices.Equal(ids(direct), []int64{1, 6, 7}) {
+		t.Fatalf("direct listing: %v, error %v", ids(direct), err)
+	}
+	resetRecordedStatements()
+	info, err := a.GetHiddenClipInfo(false, active, hidden)
+	checkQueryBudget(t, 2) // scope, count and names
+	if err != nil || info.Count != 2 || !slices.Equal(info.Tags, []string{"private/sub", "雪%_/other"}) {
+		t.Fatalf("hidden info: %+v, error %v", info, err)
+	}
+	resetRecordedStatements()
+	info, err = a.GetHiddenClipInfo(false, active, nil)
+	checkQueryBudget(t, 0)
+	if err != nil || info.Count != 0 || info.Tags == nil {
+		t.Fatalf("empty hidden info: %+v, error %v", info, err)
 	}
 }

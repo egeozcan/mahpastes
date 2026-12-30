@@ -553,6 +553,13 @@ func promoteMarkdownClipTypes(db sqlExecer) error {
 	return err
 }
 
+// The startup check must not walk media blobs to reach expires_at. Modern
+// UTC timestamps are 19 characters, shorter than every legacy value with a
+// zone offset and abbreviation. Leave those rows in SQLite.
+const legacyExpiriesSQL = `SELECT id, CAST(expires_at AS TEXT)
+	FROM clips INDEXED BY ` + clipListingIndex + `
+	WHERE expires_at IS NOT NULL AND length(CAST(expires_at AS TEXT)) > 19`
+
 // migrateClipExpiresAtToUTC rewrites any clips.expires_at stored in Go's
 // time.Time.String() format — a local-zone string with a monotonic-clock suffix
 // that SQLite cannot parse or compare against CURRENT_TIMESTAMP — into canonical
@@ -561,7 +568,7 @@ func promoteMarkdownClipTypes(db sqlExecer) error {
 // Idempotent: rows already in canonical form do not parse as a Go time string
 // and are left untouched.
 func migrateClipExpiresAtToUTC(db *sql.DB) {
-	rows, err := db.Query("SELECT id, CAST(expires_at AS TEXT) FROM clips WHERE expires_at IS NOT NULL")
+	rows, err := db.Query(legacyExpiriesSQL)
 	if err != nil {
 		log.Printf("Warning: expires_at migration query failed: %v", err)
 		return

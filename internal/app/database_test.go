@@ -524,3 +524,42 @@ func TestGetDataDirLinuxXDG(t *testing.T) {
 		t.Fatalf("legacy dir must not be created, stat err = %v", err)
 	}
 }
+
+func TestDuplicateGroupsMetadata(t *testing.T) {
+	t.Setenv("MAHPASTES_DATA_DIR", t.TempDir())
+	db, err := initDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &App{db: db}
+	// The oldest ID, minimum filename and minimum type can all come from
+	// different clips. Archived and expired rows still count for deduplication.
+	if _, err := db.Exec(`INSERT INTO clips (id, filename, content_type, data, content_hash, is_archived, expires_at) VALUES
+		(1, 'z', 'text/plain', X'01', 'a', 1, NULL),
+		(2, 'b', 'text/plain', X'01', 'a', 0, '2000-01-01 00:00:00'),
+		(3, 'c', 'image/png', X'01', 'a', 0, NULL),
+		(4, NULL, 'text/plain', X'02', 'b', 0, NULL),
+		(5, NULL, 'text/plain', X'02', 'b', 0, NULL),
+		(6, 'x', 'text/plain', X'03', '', 0, NULL),
+		(7, 'x', 'text/plain', X'03', '', 0, NULL),
+		(8, 'y', 'text/plain', X'04', 'unique', 0, NULL),
+		(9, 'tied', 'text/plain', X'05', 'c', 0, NULL),
+		(10, 'tied', 'text/plain', X'05', 'c', 0, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.GetDuplicateGroups()
+	if err != nil || len(got) != 3 {
+		t.Fatalf("groups = %+v, %v", got, err)
+	}
+	want := []DuplicateGroup{
+		{ContentHash: "a", Filename: "b", ContentType: "image/png", Count: 3, OldestID: 1},
+		{ContentHash: "b", ContentType: "text/plain", Count: 2, OldestID: 4},
+		{ContentHash: "c", Filename: "tied", ContentType: "text/plain", Count: 2, OldestID: 9},
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("group %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

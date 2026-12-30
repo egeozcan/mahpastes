@@ -1,0 +1,147 @@
+package app
+
+import (
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"go-clipboard/internal/fileprovider"
+)
+
+// Exercise the actual on-disk database. No migrations are due, and no
+// duplicates exist, so none of these calls should need the media bytes.
+func BenchmarkMediaLibrary(b *testing.B) {
+	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
+	db, err := initDB()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 128)
+		INSERT INTO clips(filename, content_type, data, content_hash, expires_at)
+		SELECT printf('clip-%d.mp4', i), 'video/mp4', zeroblob(1048576), printf('%064x', i),
+		       CASE WHEN i%2 = 0 THEN datetime('now', '+1 day') END FROM n;
+		ANALYZE;`); err != nil {
+		b.Fatal(err)
+	}
+	a := &App{db: db}
+	b.Run("Reopen", func(b *testing.B) {
+		out := log.Writer()
+		log.SetOutput(io.Discard)
+		defer log.SetOutput(out)
+		for b.Loop() {
+			reopened, err := initDB()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := reopened.Close(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Duplicates", func(b *testing.B) {
+		for b.Loop() {
+			groups, err := a.GetDuplicateGroups()
+			if err != nil || len(groups) != 0 {
+				b.Fatalf("got %d groups: %v", len(groups), err)
+			}
+		}
+	})
+	// File Provider runs Sync once per second even while the app is idle.
+	// Use a real enrollment, including its projection of the 128 media clips.
+	if _, err := db.Exec("INSERT INTO tags(id, name, color) VALUES (1, 'media', '#123456')"); err != nil {
+		b.Fatal(err)
+	}
+	store, err := fileprovider.Open(b.Context(), db)
+	if err != nil {
+		b.Fatal(err)
+	}
+	idle := func(b *testing.B) {
+		for b.Loop() {
+			if changed, err := store.Sync(b.Context()); err != nil || changed {
+				b.Fatalf("idle sync: changed=%v, %v", changed, err)
+			}
+		}
+	}
+	b.Run("ProviderIdle", idle)
+	b.Run("ProviderTag", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := db.Exec("INSERT INTO clip_tags VALUES (1,1)"); err != nil {
+				b.Fatal(err)
+			}
+			if changed, err := store.Sync(b.Context()); err != nil || !changed {
+				b.Fatalf("tag sync: changed=%v, %v", changed, err)
+			}
+			b.StopTimer()
+			if _, err := db.Exec("DELETE FROM clip_tags WHERE clip_id=1"); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := store.Sync(b.Context()); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+		}
+	})
+	// A full, recent change journal should require no work to prune.
+	if _, err := db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 100000)
+		INSERT INTO fp_changes(id, old_parent, parent, item)
+		SELECT printf('item-%d', i), '', 'active', printf('%0300d', i) FROM n;
+		ANALYZE fp_changes;`); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := store.Sync(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("ProviderFullJournal", idle)
+}
+
+// Measure local imports through the wizard and watcher, including SQLite
+// insertion but excluding fixture creation, review and cleanup.
+func BenchmarkLocalImport(b *testing.B) {
+	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
+	db, err := initDB()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	a := &App{db: db}
+	root := b.TempDir()
+	const size = 8 << 20
+	path := filepath.Join(root, "sample.bin")
+	if err := os.WriteFile(path, make([]byte, size), 0600); err != nil {
+		b.Fatal(err)
+	}
+	a.ApproveImportRoot(root)
+	if _, err := a.StartImportSession(root, false); err != nil {
+		b.Fatal(err)
+	}
+	if info, err := a.ImportInspect("sample.bin"); err != nil || info.Error != "" {
+		b.Fatalf("inspect: %+v, %v", info, err)
+	}
+	plan := []ImportDecision{{RelPath: "sample.bin", Action: ImportActionImport}}
+	w := &WatcherManager{app: a}
+	for _, source := range []string{"Wizard", "Watcher"} {
+		b.Run(source, func(b *testing.B) {
+			b.SetBytes(size)
+			for b.Loop() {
+				if source == "Wizard" {
+					result, err := a.ImportApply(plan)
+					if err != nil || result.Imported != 1 {
+						b.Fatalf("apply: %+v, %v", result, err)
+					}
+				} else if id, _, err := w.importFile(path, &WatchedFolder{}); err != nil || id == 0 {
+					b.Fatalf("watch: id %d, %v", id, err)
+				}
+				b.StopTimer()
+				if _, err := db.Exec("DELETE FROM clips"); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}
