@@ -5,14 +5,9 @@ import "testing"
 // BenchmarkGalleryFolders uses an on-disk library, first with loose clips,
 // then with all clips filed in folders, to exercise both ends of the range.
 func BenchmarkGalleryFolders(b *testing.B) {
-	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
-	db, err := initDB()
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer db.Close()
-	a := &App{db: db}
-	_, err = db.Exec(`
+	a := benchmarkLibrary(b)
+	db := a.db
+	_, err := db.Exec(`
 		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 1000)
 		INSERT INTO tags(id, name, color)
 		SELECT i, printf('root/folder-%03d', (i-1)%500) || CASE WHEN i > 500 THEN '/sub' ELSE '' END, '#012345' FROM n;

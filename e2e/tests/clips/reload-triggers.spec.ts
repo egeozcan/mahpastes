@@ -412,7 +412,7 @@ test.describe('Coalesced reload triggers', () => {
 
     expect(result).toEqual({ outcome: 'reload', firstStillMounted: true });
     expect(await loads(app)).toBe(1);
-    await expect(app.page.locator(`${selectors.gallery.clipCard}[data-expires-at]`)).toHaveCount(0);
+    await expect(app.page.locator(selectors.gallery.expiringClipCard)).toHaveCount(0);
     await app.expectClipCount(3);
   });
 });

@@ -146,26 +146,24 @@ type quickReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// A rowid seek avoids scanning all clips with the same filename and type.
-// For blobs at least one default SQLite page long, prefer the filename
-// index so reading metadata skips the blob's overflow chain. The displayed
-// size is only a plan hint. The payload read checks its own byte limit.
+// Seek the displayed hash and ID together. The covering index supplies
+// the revision fields even if the blob grew since the picker opened.
 func (clip QuickPasteClip) revisionSQL() string {
-	access := "NOT INDEXED"
-	if clip.Size >= sqlitePageBytes {
-		access = "INDEXED BY " + clipFilenameIndex
+	const indexed = "clips c INDEXED BY " + clipHashIndex
+	from := indexed + " WHERE c.content_hash=?"
+	if clip.Hash == "" {
+		// The picker displays a legacy NULL hash as an empty string.
+		// Seek both keys. An OR here can scan the index after ANALYZE.
+		from = "(SELECT ? AS hash UNION ALL SELECT NULL) h CROSS JOIN " + indexed + " WHERE c.content_hash IS h.hash"
 	}
-	// The picker displays both NULL and empty filenames as the empty string.
-	return ` FROM clips c ` + access + ` WHERE ` + quickVisibleByID + `
-		AND c.id=? AND coalesce(c.content_hash,'')=? AND c.content_type=?
-		AND (c.filename=? OR (c.filename IS NULL AND ?=''))`
+	return " FROM " + from + ` AND c.id=? AND coalesce(c.filename,'')=? AND c.content_type=? AND ` + quickVisibleByID
 }
 
 func (clip QuickPasteClip) read(ctx context.Context, db quickReader, data *[]byte, limit int) error {
 	cols, extra := "1", ""
 	var ok int
 	var dest any = &ok
-	args := []any{clip.ID, clip.Hash, clip.Type, clip.Name, clip.Name}
+	args := []any{clip.Hash, clip.ID, clip.Name, clip.Type}
 	if data != nil {
 		cols, extra = "c.data", " AND octet_length(c.data)<=?"
 		args = append(args, limit)
@@ -216,11 +214,8 @@ func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip) error {
 	return tx.Commit()
 }
 
-// A one-ID range lets SQLite seek (content_hash, rowid) in the covering
-// hash index. With id=? it prefers the blob table even when the index
-// exists. The range still visits just one row if the index is missing.
 const recordQuickPasteSQL = `INSERT INTO quick_paste(clip_id,uses,last_used)
-	SELECT id,1,unixepoch() FROM clips WHERE id BETWEEN ?1 AND ?1 AND content_hash=?2
+	SELECT id,1,unixepoch() FROM clips INDEXED BY ` + clipHashIndex + ` WHERE id=? AND content_hash=?
 	ON CONFLICT(clip_id) DO UPDATE SET uses=uses+1,last_used=excluded.last_used`
 
 // RecordQuickPaste updates the rank of the revision successfully copied.

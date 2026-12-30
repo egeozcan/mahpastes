@@ -121,10 +121,10 @@ func newGrowDB(t *testing.T) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Exec(`CREATE TABLE clips (
 		id INTEGER PRIMARY KEY, content_type TEXT, filename TEXT, data BLOB,
-		expires_at DATETIME, content_hash TEXT)`); err != nil {
+		is_archived INTEGER DEFAULT 0, expires_at DATETIME, content_hash TEXT)`); err != nil {
 		t.Fatalf("schema: %v", err)
 	}
-	if _, err := db.Exec(`CREATE INDEX idx_clips_content_hash ON clips(content_hash)`); err != nil {
+	if _, err := db.Exec(createClipHashIndex); err != nil {
 		t.Fatalf("index: %v", err)
 	}
 	t.Cleanup(func() {

@@ -5,14 +5,9 @@ import "testing"
 // Exercise the picker with 20,000 clips, two pins, 200 past selections
 // and one 16 MiB file whose metadata must be checked before copying.
 func BenchmarkQuickPaste(b *testing.B) {
-	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
-	db, err := initDB()
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer db.Close()
-	a := &App{db: db}
-	_, err = db.Exec(`
+	a := benchmarkLibrary(b)
+	db := a.db
+	_, err := db.Exec(`
 		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 20000)
 		INSERT INTO clips(id, filename, content_type, data, content_hash, created_at)
 		SELECT i, printf('file-%05d', i), CASE WHEN i%3=0 THEN 'image/png' ELSE 'text/plain' END,
@@ -67,28 +62,29 @@ func BenchmarkQuickPaste(b *testing.B) {
 }
 
 func BenchmarkQuickPasteRepeatedName(b *testing.B) {
-	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
-	db, err := initDB()
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer db.Close()
+	a := benchmarkLibrary(b)
+	db := a.db
 	if _, err := db.Exec(`
 		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 20000)
 		INSERT INTO clips(id, filename, content_type, data, content_hash)
-		SELECT i, 'note.txt', 'text/plain', CAST(printf('line %d',i) AS BLOB), printf('%064x',i) FROM n;
+		SELECT i, 'note.txt', 'text/plain',
+			CASE WHEN i=19999 THEN zeroblob(4096) ELSE CAST(printf('line %d',i) AS BLOB) END,
+			printf('%064x',i) FROM n;
 		ANALYZE;`); err != nil {
 		b.Fatal(err)
 	}
-	a := &App{db: db}
 	rows, err := a.QuickPasteSearch(b.Context(), "")
-	if err != nil || len(rows) == 0 || rows[0].ID != 20000 {
+	if err != nil || len(rows) < 2 || rows[0].ID != 20000 || rows[1].ID != 19999 {
 		b.Fatalf("opening picker: %v, %v", rows, err)
 	}
-	for b.Loop() {
-		data, _, err := a.QuickPastePayload(b.Context(), rows[0])
-		if err != nil || string(data) != "line 20000" {
-			b.Fatalf("reading repeated name: %q, %v", data, err)
-		}
+	for i, name := range []string{"Small", "4KiB"} {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				data, _, err := a.QuickPastePayload(b.Context(), rows[i])
+				if err != nil || int64(len(data)) != rows[i].Size {
+					b.Fatalf("reading repeated name: %d bytes, %v", len(data), err)
+				}
+			}
+		})
 	}
 }

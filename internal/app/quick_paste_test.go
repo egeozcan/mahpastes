@@ -124,27 +124,33 @@ func TestQuickPasteOpenBeyondNewestPage(t *testing.T) {
 
 func TestQuickPasteRevisionIndexes(t *testing.T) {
 	a := quickLibrary(t)
-	check := func() {
+	checkQuery := func(query string, args ...any) {
 		t.Helper()
-		large := QuickPasteClip{Size: 16 << 20}
-		if past := clipsColumnsReadPastBlob(t, a.db, "SELECT 1"+large.revisionSQL(), 1, "h0", "text/plain", "f000", "f000"); len(past) != 0 {
-			t.Errorf("checking revision reads past blob: %v", past)
+		if past := clipsColumnsReadPastBlob(t, a.db, query, args...); len(past) != 0 {
+			t.Errorf("revision query reads past blob: %v\n%s", past, query)
 		}
-		if past := clipsColumnsReadPastBlob(t, a.db, recordQuickPasteSQL, 1, "h0"); len(past) != 0 {
-			t.Errorf("recording usage reads past blob: %v", past)
+		if plan := listingPlan(t, a.db, query, args...); !strings.Contains(plan, clipHashIndex+" (content_hash=? AND id=?)") {
+			t.Errorf("expected a hash and ID seek:\n%s\n%s", query, plan)
 		}
 	}
+	check := func() {
+		t.Helper()
+		for _, hash := range []string{"h0", ""} {
+			clip := QuickPasteClip{Hash: hash}
+			checkQuery("SELECT 1"+clip.revisionSQL(), hash, 1, "same", "text/plain")
+			checkQuery("SELECT c.data"+clip.revisionSQL()+" AND octet_length(c.data)<=?", hash, 1, "same", "text/plain", 8192)
+		}
+		checkQuery(recordQuickPasteSQL, 1, "h0")
+	}
 	check()
-	seedAndAnalyze(t, a, []int64{createTestTag(t, a.db, "work", "#111111")})
-	check()
-	if _, err := a.db.Exec("UPDATE clips SET filename='same', content_type='text/plain'; ANALYZE"); err != nil {
+	if _, err := a.db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 300)
+		INSERT INTO clips(id, filename, content_type, data, content_hash)
+		SELECT i, 'same', 'text/plain', zeroblob(CASE WHEN i%2=0 THEN 8 ELSE 16384 END), 'h0' FROM n;
+		ANALYZE;`); err != nil {
 		t.Fatal(err)
 	}
 	check()
-	small := QuickPasteClip{Size: 8}
-	if plan := listingPlan(t, a.db, "SELECT 1"+small.revisionSQL(), 1, "h0", "text/plain", "same", "same"); !strings.Contains(plan, "INTEGER PRIMARY KEY") {
-		t.Errorf("small clips should use a rowid seek even with repeated filenames:\n%s", plan)
-	}
 }
 
 func TestQuickPastePayloadRechecksSize(t *testing.T) {
@@ -168,20 +174,17 @@ func TestQuickPastePayloadRechecksSize(t *testing.T) {
 func TestQuickPasteUnnamedClips(t *testing.T) {
 	a := quickLibrary(t)
 	if _, err := a.db.Exec(`INSERT INTO clips(filename,content_type,data,content_hash)
-		VALUES(NULL,'text/plain',X'61','hash'),('','text/plain',X'61','hash');
-		DROP INDEX idx_clips_content_hash`); err != nil {
+		VALUES(NULL,'text/plain',X'61','hash'),('','text/plain',X'61','hash'),
+			(NULL,'text/plain',X'61',NULL),('','text/plain',X'61','')`); err != nil {
 		t.Fatal(err)
 	}
 	rows := qpSearch(t, a, "")
-	if len(rows) != 2 {
+	if len(rows) != 4 {
 		t.Fatal(rows)
 	}
 	for _, row := range rows {
-		for _, size := range []int64{row.Size, sqlitePageBytes} {
-			row.Size = size
-			if data, _, err := a.QuickPastePayload(t.Context(), row); err != nil || string(data) != "a" {
-				t.Fatalf("unnamed payload: %q, %v", data, err)
-			}
+		if data, _, err := a.QuickPastePayload(t.Context(), row); err != nil || string(data) != "a" {
+			t.Fatalf("unnamed payload: %q, %v", data, err)
 		}
 		if err := a.RecordQuickPaste(row); err != nil {
 			t.Fatal(err)
@@ -191,8 +194,10 @@ func TestQuickPasteUnnamedClips(t *testing.T) {
 			t.Fatalf("name mismatch: %v", err)
 		}
 	}
-	if n := scalarInt(t, a.db, "SELECT count(*) FROM quick_paste WHERE uses=1"); n != 2 {
-		t.Fatalf("got %d usage records, want 2", n)
+	// Usage has always required the stored hash to equal the displayed
+	// string. A legacy NULL hash is readable but earns no usage record.
+	if n := scalarInt(t, a.db, "SELECT count(*) FROM quick_paste WHERE uses=1"); n != 3 {
+		t.Fatalf("got %d usage records, want 3", n)
 	}
 }
 

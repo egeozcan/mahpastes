@@ -556,7 +556,7 @@ Tags form hierarchical trees using `/` as separator (e.g., `work/client1/project
 
 **Subtree matching**: never `name LIKE parent || '/%'` — SQLite's LIKE folds ASCII case and reads `_`/`%` in the parent as wildcards, so renames, merges, filters and tag-scoped API keys on `my_tag` also reached `my-tag/…` and `MY_TAG/…`. Use `underTagSQL(col)` (bind the parent path twice) or `underTagColSQL` (`tag_hierarchy.go`). `UpdateTag` refuses to move a tag into its own subtree, and tag names must be valid UTF-8 without control characters (`checkTagNameText`) — SQLite's `length`/`substr` stop at NUL.
 
-**Hierarchical filtering** (normal mode): Filtering by `a` shows clips tagged with `a`, `a/b`, `a/b/c`, etc. via `getDescendantTagIDs()` expansion in `GetClips`. Multiple filters use AND logic.
+**Hierarchical filtering** in normal mode expands `a` to include `a/b`, `a/b/c` and all other descendants. `clipFilterTags` resolves the active and hidden subtrees together for `buildClipFilterScope`. Multiple active filters use AND logic. Direct filters match only their own IDs.
 
 **Folder mode**: Shows clips only at their exact tag level. `GetFolderClips` excludes descendants; `GetUntaggedClips` shows only clips with zero tags at root. The folder mode toggle uses the same `bg-stone-800` active style as the archive toggle.
 
@@ -852,8 +852,10 @@ a library where almost nothing is archived, the planner otherwise picks a table
 scan, since it cannot see the blobs. The same index serves all sort orders.
 `clipPageSQL` uses a `NOT MATERIALIZED` CTE to keep the page and its scalar
 count on one snapshot. The default order follows the index up to the page
-limit. Searches, active tag filters and the untagged view use `COUNT(*) OVER ()`
-to apply the filter once. Unpaged calls skip the count. The CTE returns every
+limit. Searches, active tag filters and the untagged view count matches with
+a window function. Created order uses the full window frame so the count
+covers every match and the index also supplies the sort. Unpaged calls skip
+the count. The CTE returns every
 non-blob column the page shows, including `LENGTH(data)`. Its outer join to
 `clips` supplies the text preview alone. The counts (`countClipsSQL`), folder card
 counts (`descendantClipCountsSQL`), the hidden-clip note, the plain REST
@@ -865,12 +867,15 @@ Markdown tagged lookup still joins `clip_tags`): after `ANALYZE` on a library of
 one repeated, fully tagged filename the planner otherwise drives it from
 `clip_tags` and reads each clip by rowid
 (`TestMarkdownReferenceQueriesKeepFilenameIndexOnRepeatedNames`).
+The covering hash index (`clipHashIndex`) groups duplicate summaries by
+hash and lets Quick Paste seek a revision by hash and ID even when many
+clips have the same filename. It replaces the former hash-only index.
 `clip_listing_index_test.go` checks the bytecode
 (`clipsColumnsReadPastBlob`), including after `ANALYZE` on an all-live library:
 a new listing-style query belongs there. Changing an index's columns means a new
 index name and a `DROP INDEX` of the old one — and on an existing library each
 new index costs one full read of every clip at startup (logged), so add one
-only when a query cannot use the existing two.
+only when a query cannot use the existing indexes.
 
 **Size-checked blob reads.** A pre-check of `octet_length(data)` is only a
 hint: the read that follows is a separate statement. A read meant to stay under
@@ -908,15 +913,17 @@ Every full `loadClips()` re-lists the page and re-checks every card, so event-dr
 - `watch:import` / `watch:error` (one per file): collected into bursts in `watch.js` (300 ms debounce, 2 s max wait), each ending in one `loadClips()` and one toast; failures are kept until the stream goes quiet so a later burst's success toast cannot replace them.
 - `share:clip-received` (one per clip from a follow): 300 ms trailing debounce, 2 s max wait, one `refresh()` + one `loadClips()` + one summary toast per burst (`share.js`).
 - `tag:updated` / `tag:deleted` / `tag:merged`: `handleTagReferenceEvent` (`tags.js`) queues them (50 ms, 500 ms max wait) and resolves the burst with one `loadTags` and one final gallery action; it returns a promise that settles when that batch is handled. A deleted viewed folder lands on its nearest *live* ancestor, since later deletes in the burst are already applied. Batches never overlap (`tagRefRunning`): events that arrive while a batch reads the tags are taken into it and the tags re-read, so a batch is always resolved against a tag list that reflects every event in it — two batches side by side would each see the other's deletes and lose the viewed folder.
-- Window refocus (`visibilitychange` → `refreshGalleryOnRefocus` in `wails-api.js`): reloads only if the **library change counter** moved since the listing was read; otherwise it just removes cards whose `data-expires-at` has passed via `removeClipCardInPlace`, then calls `refreshExpiryBadges()` so surviving cards' `Temp · Nm` badges (text fixed at render time, from `card._clip.expires_at`) show the current time — any new refocus fast path must do the same — and checks the counter once more `REFOCUS_EXPIRY_RECHECK_MS` (65 s, past the reaper's 1-minute interval) later — clips that expired off screen (unloaded pages, subfolders, behind hidden tags) change totals and folder counts but move the counter only when the reaper deletes them. The counter (`library_version`, one row) is bumped by SQLite triggers on every insert/update/delete of `clips`, `clip_tags` and `tags` (`ensureLibraryVersion` in `database.go`), so REST, `mp` CLI, plugin, watch, share and reaper writes all move it without telling the window. `loadClips` reads it (`GetLibraryVersion`, REST `GET /api/v1/library/version`) *before* the listing, so a write in between costs a reload, never a miss. A table whose rows the gallery shows belongs in `libraryVersionTables`. The route refuses tag-scoped keys (the counter reveals out-of-scope activity); an unreadable counter means "reload". The table is not in `backupTables`. In-place gallery patches don't update the recorded version, so the first refocus after a local edit reloads once.
+- Window refocus (`visibilitychange` → `refreshGalleryOnRefocus` in `wails-api.js`): reloads only if the **library change counter** moved since the listing was read; otherwise it removes expired cards in a single `removeClipCardsInPlace` batch when safe, then calls `refreshExpiryBadges()` so surviving cards' `Temp · Nm` badges (text fixed at render time, from `card._clip.expires_at`) show the current time — any new refocus fast path must do the same — and checks the counter once more `REFOCUS_EXPIRY_RECHECK_MS` (65 s, past the reaper's 1-minute interval) later — clips that expired off screen (unloaded pages, subfolders, behind hidden tags) change totals and folder counts but move the counter only when the reaper deletes them. The counter (`library_version`, one row) is bumped by SQLite triggers on every insert/update/delete of `clips`, `clip_tags` and `tags` (`ensureLibraryVersion` in `database.go`), so REST, `mp` CLI, plugin, watch, share and reaper writes all move it without telling the window. `loadClips` reads it (`GetLibraryVersion`, REST `GET /api/v1/library/version`) *before* the listing, so a write in between costs a reload, never a miss. A table whose rows the gallery shows belongs in `libraryVersionTables`. The route refuses tag-scoped keys (the counter reveals out-of-scope activity); an unreadable counter means "reload". The table is not in `backupTables`. In-place gallery patches don't update the recorded version, so the first refocus after a local edit reloads once.
 - The folder status poller pauses while `document.hidden` (polls at once on return), and `updateFolderBadgesInPlace` writes a card's badges/label only when they changed (compared to the markup last written, `container._badgesHTML`, not `innerHTML`).
 
 ## Video Gallery and Lightbox
 
 Videos are first-class gallery media alongside images. `getVisibleMediaClips()`
-builds the lightbox sequence from visible image and video cards, video cards seek
-just past the first frame for a thumbnail, and the lightbox swaps its image pan
-layer for a native `<video controls>` element. Image-only zoom, pan, wheel and
+builds the lightbox sequence when the viewer opens. `updateLightboxClips()`
+refreshes that sequence only while the viewer is open, avoiding layout reads
+on every search keystroke. Video cards seek just past the first frame for a
+thumbnail, and the lightbox swaps its image pan layer for a native
+`<video controls>` element. Image-only zoom, pan, wheel and
 edit commands are disabled while a video is current.
 
 Video bytes must not travel through `GetClipData` or `imageCache`: that path is a
@@ -1213,16 +1220,18 @@ the unlink (no portable API unlinks an inode).
 
 ### Gotchas
 
-- `UploadFileAndGetID` does **not** emit `clip:created`; `ImportApply` emits it itself
-  (after tagging, matching `UploadFiles`) or plugins never fire for wizard imports.
+- Wizard and watcher imports pass their bytes directly to `newClipUpload`.
+  Only the Wails upload path needs base64 decoding. The shared `uploadFile`
+  helper leaves plugin events to its callers. `ImportApply` emits
+  `clip:created` after tagging, matching `UploadFiles`.
 - Repeat-last copies the action always but the tag only when the user typed one — otherwise
   walking from `2024/` into `2025/` silently tags everything `2024`.
 - Suggested tags come from one function, `suggestedTagFor(entry)`: the setup pane's base tag
   joined with the file's own subfolder (`trips` + `2024/rome.jpg` → `trips/2024`). Seeding,
   the base-tag field and Repeat all route through it so they cannot drift. Editing the base
   tag re-seeds every decision whose `tagEdited` flag is false and leaves hand-typed tags alone.
-- Wizard imports are permanent: `UploadFileAndGetID` never sets `expires_at`, so the bottom
-  bar's expiry select is intentionally not replicated here.
+- Wizard imports are permanent. `uploadFile` leaves `expires_at` unset, so the wizard
+  omits the bottom bar's expiry selector.
 - E2E cannot dismiss a native folder picker. `BeginImportSession` (picker) is split from
   `StartImportSession` (scan) so tests drive `window.__testHelpers.openImportWizard(path)`.
 

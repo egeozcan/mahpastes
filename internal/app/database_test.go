@@ -526,6 +526,41 @@ func TestGetDataDirLinuxXDG(t *testing.T) {
 	}
 }
 
+func TestUpgradeClipHashIndex(t *testing.T) {
+	t.Setenv("MAHPASTES_DATA_DIR", t.TempDir())
+	db, err := initDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP INDEX ` + clipHashIndex + `;
+		CREATE INDEX idx_clips_content_hash ON clips(content_hash);
+		INSERT INTO clips(filename, content_type, data, content_hash) VALUES
+		('same', 'video/mp4', zeroblob(1048576), 'media'),
+		('same', 'video/mp4', zeroblob(1048576), 'media')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		db, err := initDB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := scalarInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_clips_content_hash'"); n != 0 {
+			t.Error("legacy hash index still present")
+		}
+		groups, err := (&App{db: db}).GetDuplicateGroups()
+		if err != nil || len(groups) != 1 || groups[0].Count != 2 || groups[0].Filename != "same" {
+			t.Errorf("groups after reopen %d: %+v, %v", i, groups, err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDuplicateGroupsMetadata(t *testing.T) {
 	t.Setenv("MAHPASTES_DATA_DIR", t.TempDir())
 	db, err := initDB()
@@ -554,17 +589,8 @@ func TestDuplicateGroupsMetadata(t *testing.T) {
 		{ContentHash: "b", ContentType: "text/plain", Count: 2, OldestID: 4},
 		{ContentHash: "c", Filename: "tied", ContentType: "text/plain", Count: 2, OldestID: 9},
 	}
-	for _, size := range []int{1, sqlitePageBytes} {
-		if _, err := db.Exec("UPDATE clips SET data = zeroblob(?) WHERE content_hash='b'", size); err != nil {
-			t.Fatal(err)
-		}
-		var large bool
-		if err := db.QueryRow(duplicatePlanSQL, sqlitePageBytes).Scan(&large); err != nil || large != (size >= sqlitePageBytes) {
-			t.Fatalf("payload size %d, large = %t, %v", size, large, err)
-		}
-		if got, err := a.GetDuplicateGroups(); err != nil || !slices.Equal(got, want) {
-			t.Errorf("payload size %d, groups = %+v, want %+v, %v", size, got, want, err)
-		}
+	if got, err := a.GetDuplicateGroups(); err != nil || !slices.Equal(got, want) {
+		t.Errorf("groups = %+v, want %+v, %v", got, want, err)
 	}
 	if _, err := db.Exec("DELETE FROM clips WHERE content_hash IN ('a','b','c')"); err != nil {
 		t.Fatal(err)

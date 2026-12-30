@@ -40,7 +40,10 @@ CREATE TABLE clips (
 
 **Indexes:**
 - Primary key on `id`
-- Index on `content_hash` for duplicate group queries
+- `idx_clips_listing` covers gallery metadata, clip sizes and expiry checks.
+- `idx_clips_by_filename` covers lookups by filename.
+- `idx_clips_by_hash` starts with `(content_hash, id)` and covers duplicate
+  summaries, thumbnail type checks and Quick Paste revision checks.
 
 ### watched_folders
 
@@ -355,14 +358,21 @@ db.Exec(createTableSQL)
 db.Exec("ALTER TABLE clips ADD COLUMN is_archived INTEGER DEFAULT 0")
 db.Exec("ALTER TABLE clips ADD COLUMN expires_at DATETIME")
 db.Exec("ALTER TABLE clips ADD COLUMN content_hash TEXT DEFAULT ''")
-db.Exec("CREATE INDEX IF NOT EXISTS idx_clips_content_hash ON clips(content_hash)")
 db.Exec("ALTER TABLE clips ADD COLUMN metadata TEXT DEFAULT '{}'")
+if err := ensureClipListingIndexes(db); err != nil {
+    db.Close()
+    return nil, err
+}
 db.Exec("ALTER TABLE watched_folders ADD COLUMN auto_tag_id INTEGER")
 db.Exec("ALTER TABLE plugin_permissions ADD COLUMN pending_reconfirm INTEGER DEFAULT 0")
 db.Exec("ALTER TABLE plugins ADD COLUMN source_url TEXT DEFAULT ''")
 ```
 
 Migrations use `ALTER TABLE` which silently fails if column exists.
+
+On the first open after upgrading, `ensureClipListingIndexes` builds the
+covering hash index before dropping the legacy `idx_clips_content_hash`.
+SQLite reads the clip table once for the build. Subsequent opens reuse the index.
 
 ## Database Configuration
 

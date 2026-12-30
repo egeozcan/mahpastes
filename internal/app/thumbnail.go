@@ -344,7 +344,7 @@ func (c *ThumbnailCache) publish(hash, path string, data []byte) error {
 func (c *ThumbnailCache) hashLive(hash string) (bool, error) {
 	var one int
 	err := c.db.QueryRow(
-		"SELECT 1 FROM clips INDEXED BY idx_clips_content_hash WHERE content_hash = ? LIMIT 1", hash,
+		"SELECT 1 FROM clips INDEXED BY "+clipHashIndex+" WHERE content_hash = ? LIMIT 1", hash,
 	).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -676,10 +676,9 @@ func (c *ThumbnailCache) ServeCapped(w http.ResponseWriter, r *http.Request, cli
 	var contentType, hash string
 	matched := false
 	if isContentHash(wantHash) {
-		// Answered from idx_clips_content_hash (hash, rowid) plus the row's
-		// first page: content_hash sits past the blob in the table.
+		// Answered entirely from the covering (hash, id) index.
 		err := c.db.QueryRowContext(ctx,
-			"SELECT content_type FROM clips INDEXED BY idx_clips_content_hash WHERE content_hash = ? AND id = ?",
+			"SELECT content_type FROM clips INDEXED BY "+clipHashIndex+" WHERE content_hash = ? AND id = ?",
 			wantHash, clipID).Scan(&contentType)
 		if err == nil {
 			hash, matched = wantHash, true
@@ -896,7 +895,7 @@ func (c *ThumbnailCache) Prune(force bool) error {
 	}
 
 	hashes, err := liveCacheKeys(c.db,
-		"SELECT DISTINCT content_hash FROM clips INDEXED BY idx_clips_content_hash WHERE content_hash",
+		"SELECT DISTINCT content_hash FROM clips INDEXED BY "+clipHashIndex+" WHERE content_hash",
 		slices.Collect(maps.Keys(byHash)))
 	if err != nil {
 		return fmt.Errorf("check cached thumbnail hashes: %w", err)

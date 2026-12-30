@@ -54,6 +54,7 @@ export const selectors = {
   gallery: {
     container: '#gallery',
     clipCard: '#gallery > li:not([data-folder])',
+    expiringClipCard: '#gallery > li[data-id][data-expires-at]',
     clipCardByName: (name: string) => `#gallery > li[data-filename="${name.toLowerCase()}"]`,
     clipCardById: (id: string) => `#gallery > li[data-id="${id}"]`,
     clipCheckbox: '.clip-checkbox',

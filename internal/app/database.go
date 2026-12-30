@@ -136,7 +136,6 @@ func initDB() (*sql.DB, error) {
 	_, _ = db.Exec("ALTER TABLE clips ADD COLUMN expires_at DATETIME")
 	// Migrate: Add content_hash column for deduplication
 	_, _ = db.Exec("ALTER TABLE clips ADD COLUMN content_hash TEXT DEFAULT ''")
-	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_clips_content_hash ON clips(content_hash)")
 	// Migrate: Add metadata column for key-value metadata (JSON)
 	_, _ = db.Exec("ALTER TABLE clips ADD COLUMN metadata TEXT DEFAULT '{}'")
 	if err := ensureClipListingIndexes(db); err != nil {
@@ -938,10 +937,6 @@ func liveCacheKeys[T int64 | string](db *sql.DB, query string, keys []T) (map[T]
 	return live, nil
 }
 
-// Use the default SQLite page size as a query-planning hint. A payload this
-// large usually needs overflow pages. No size or visibility checks rely on it.
-const sqlitePageBytes = 4 << 10
-
 // clipListingIndex covers every non-blob column a gallery page shows. Every
 // clips column but id and content_type is stored after the data blob, and
 // reading a column past a blob walks the blob's whole overflow chain, so the
@@ -957,6 +952,13 @@ const clipListingIndex = "idx_clips_listing"
 // clipFilenameIndex serves exact-filename lookups (Markdown references,
 // folder-drag matching) without touching the table.
 const clipFilenameIndex = "idx_clips_by_filename"
+
+// Keep (hash, id) together so a revision check can seek one clip even when
+// its name or content is common. The same index covers duplicate summaries
+// in hash order without reading through data to reach filename.
+const clipHashIndex = "idx_clips_by_hash"
+const createClipHashIndex = "CREATE INDEX IF NOT EXISTS " + clipHashIndex +
+	" ON clips(content_hash, id, filename, content_type, is_archived, expires_at)"
 
 // ensureClipListingIndexes creates the clip listing indexes. On an existing
 // library each new index is one full read of every clip (SQLite builds an
@@ -978,6 +980,7 @@ func ensureClipListingIndexes(db *sql.DB) error {
 			" ON clips(is_archived, created_at, id, expires_at, filename, content_type, content_hash, LENGTH(data))"},
 		{clipFilenameIndex, "CREATE INDEX IF NOT EXISTS " + clipFilenameIndex +
 			" ON clips(filename, content_type, is_archived, expires_at, content_hash)"},
+		{clipHashIndex, createClipHashIndex},
 	}
 	for _, idx := range indexes {
 		var exists int
@@ -996,6 +999,10 @@ func ensureClipListingIndexes(db *sql.DB) error {
 		if hasClips == 1 {
 			log.Printf("Built clip index %s in %v", idx.name, time.Since(start).Round(time.Millisecond))
 		}
+	}
+	// Retain the old hash lookup until its covering replacement is ready.
+	if _, err := db.Exec("DROP INDEX IF EXISTS idx_clips_content_hash"); err != nil {
+		log.Printf("Warning: Failed to drop old hash index: %v", err)
 	}
 	return nil
 }
