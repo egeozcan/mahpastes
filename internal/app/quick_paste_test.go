@@ -143,6 +143,7 @@ func TestQuickPasteRevisionIndexes(t *testing.T) {
 			}
 		}
 		checkQuery(recordQuickPasteSQL, 1, "h0")
+		checkQuery(reclaimQuickPasteSlotsSQL, `{"1":"h0"}`)
 	}
 	check()
 	if _, err := a.db.Exec(`
@@ -300,5 +301,42 @@ func TestQuickPasteSlotsAndRanking(t *testing.T) {
 	}
 	if pick(2).Slot != 3 || pick(3).Slot != 0 || pick(10).Slot != 2 {
 		t.Fatal("hidden slot was not reclaimed in place")
+	}
+}
+
+func TestQuickPastePinRechecksDisplayedSlots(t *testing.T) {
+	a := quickLibrary(t)
+	root := createTestTag(t, a.db, "private", "#111111")
+	child := createTestTag(t, a.db, "private/work", "#111111")
+	if _, err := a.db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 7)
+		INSERT INTO clips(id, filename, content_type, data, content_hash)
+		SELECT i, CASE WHEN i=2 THEN 'other' ELSE 'shown' END, 'text/plain', X'61', 'same' FROM n;
+		INSERT INTO quick_paste(clip_id,slot) SELECT id,id FROM clips WHERE id<=6;
+		INSERT INTO clip_tags(clip_id,tag_id) VALUES(5,?)`, child); err != nil {
+		t.Fatal(err)
+	}
+	rows := qpSearch(t, a, "shown")
+	if len(rows) != 6 || rows[5].ID != 7 {
+		t.Fatal(rows)
+	}
+	// Pins 1–3 stay visible, even though 2 was filtered and 3 changed.
+	// Pins 4–6 have matching hashes but have become unavailable.
+	if _, err := a.db.Exec(`
+		UPDATE clips SET content_hash='new' WHERE id=3;
+		UPDATE clips SET expires_at='2001-01-01' WHERE id=4;
+		UPDATE clips SET is_archived=1 WHERE id=6`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetHiddenTags([]int64{root}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.QuickPastePin(t.Context(), rows[5], rows...); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range []int{1, 2, 3, 0, 0, 0, 4} {
+		if got := scalarInt(t, a.db, "SELECT coalesce(slot,0) FROM quick_paste WHERE clip_id=?", id+1); got != want {
+			t.Errorf("clip %d: slot %d, want %d", id+1, got, want)
+		}
 	}
 }

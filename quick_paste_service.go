@@ -240,8 +240,9 @@ func (s *QuickPasteService) Request(r QuickPasteRequest) (QuickPasteResponse, er
 		q.busy = true
 		defer func() { q.busy = false }()
 		if r.Action == "pin" {
+			rows := q.rows
 			s.mu.Unlock()
-			err := s.app.QuickPastePin(q.ctx, pick)
+			err := s.app.QuickPastePin(q.ctx, pick, rows...)
 			s.mu.Lock()
 			return out, err
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/png"
@@ -180,8 +181,34 @@ func (clip QuickPasteClip) read(ctx context.Context, db quickReader, data *[]byt
 	return err
 }
 
+// Displayed pins are only hints. Recheck visibility by hash and ID inside
+// the write transaction. Only a pin missing from that result (filtered,
+// changed or no longer visible) needs the full listing index fallback.
+var reclaimQuickPasteSlotsSQL = `UPDATE quick_paste SET slot=NULL WHERE slot IS NOT NULL
+	AND clip_id NOT IN (
+		SELECT c.id FROM json_each(?) h CROSS JOIN clips c INDEXED BY ` + clipHashIndex + `
+		WHERE c.content_hash=h.value AND c.id=h.key AND ` + quickVisibleByID + `)
+	AND clip_id NOT IN (
+		SELECT c.id FROM clips c INDEXED BY ` + clipListingIndex + `
+		WHERE c.id IN (SELECT clip_id FROM quick_paste WHERE slot IS NOT NULL) AND ` + quickVisibleByID + `)`
+
 // QuickPastePin toggles a favorite without renumbering other visible slots.
-func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip) error {
+func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip, displayed ...QuickPasteClip) error {
+	var hints string
+	if clip.Slot == 0 {
+		pins := make(map[int64]string)
+		for _, row := range displayed {
+			if row.Slot != 0 {
+				pins[row.ID] = row.Hash
+			}
+		}
+		data, err := json.Marshal(pins)
+		if err != nil {
+			return err
+		}
+		hints = string(data)
+	}
+
 	tx, err := beginWriteTx(a.db, "quick_paste")
 	if err != nil {
 		return err
@@ -195,10 +222,7 @@ func (a *App) QuickPastePin(ctx context.Context, clip QuickPasteClip) error {
 			return err
 		}
 	} else {
-		// Reclaim invisible slots without disclosing their names or renumbering.
-		if _, err := tx.ExecContext(ctx, `UPDATE quick_paste SET slot=NULL WHERE slot IS NOT NULL AND clip_id NOT IN (
-			SELECT c.id FROM clips c INDEXED BY `+clipListingIndex+`
-			WHERE c.id IN (SELECT clip_id FROM quick_paste WHERE slot IS NOT NULL) AND `+quickVisibleByID+`)`); err != nil {
+		if _, err := tx.ExecContext(ctx, reclaimQuickPasteSlotsSQL, hints); err != nil {
 			return err
 		}
 		var slot int
