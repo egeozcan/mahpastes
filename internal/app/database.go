@@ -938,6 +938,10 @@ func liveCacheKeys[T int64 | string](db *sql.DB, query string, keys []T) (map[T]
 	return live, nil
 }
 
+// Use the default SQLite page size as a query-planning hint. A payload this
+// large usually needs overflow pages. No size or visibility checks rely on it.
+const sqlitePageBytes = 4 << 10
+
 // clipListingIndex covers every non-blob column a gallery page shows. Every
 // clips column but id and content_type is stored after the data blob, and
 // reading a column past a blob walks the blob's whole overflow chain, so the

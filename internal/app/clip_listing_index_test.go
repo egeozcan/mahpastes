@@ -353,7 +353,8 @@ func TestClipSideQueriesNeverReadPastBlob(t *testing.T) {
 		args []interface{}
 	}{
 		{"startup expiry check", legacyExpiriesSQL, nil},
-		{"duplicate groups", duplicateGroupsSQL, nil},
+		{"duplicate check", duplicatePlanSQL, []interface{}{sqlitePageBytes}},
+		{"media duplicate groups", duplicateGroupsSQL, nil},
 		{"descendant counts", descendantClipCountsSQL(2), []interface{}{1, 2, 0}},
 		{"hidden clip count and tag names", hiddenQuery, args},
 		{"markdown untagged", markdownUntaggedCandidatesSQL, []interface{}{"a.png", 9}},

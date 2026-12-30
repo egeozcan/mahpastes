@@ -10,8 +10,8 @@ import (
 	"go-clipboard/internal/fileprovider"
 )
 
-// Exercise the actual on-disk database. No migrations are due, and no
-// duplicates exist, so none of these calls should need the media bytes.
+// Exercise the actual on-disk database. No migrations are due and none of
+// these calls should need the media bytes.
 func BenchmarkMediaLibrary(b *testing.B) {
 	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
 	db, err := initDB()
@@ -42,14 +42,7 @@ func BenchmarkMediaLibrary(b *testing.B) {
 			}
 		}
 	})
-	b.Run("Duplicates", func(b *testing.B) {
-		for b.Loop() {
-			groups, err := a.GetDuplicateGroups()
-			if err != nil || len(groups) != 0 {
-				b.Fatalf("got %d groups: %v", len(groups), err)
-			}
-		}
-	})
+	b.Run("Duplicates", benchmarkDuplicateGroups(a, 0))
 	// File Provider runs Sync once per second even while the app is idle.
 	// Use a real enrollment, including its projection of the 128 media clips.
 	if _, err := db.Exec("INSERT INTO tags(id, name, color) VALUES (1, 'media', '#123456')"); err != nil {
@@ -97,6 +90,45 @@ func BenchmarkMediaLibrary(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.Run("ProviderFullJournal", idle)
+	if _, err := db.Exec("UPDATE clips SET content_hash = printf('%064x', (id-1)/2)"); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("DuplicatePairs", benchmarkDuplicateGroups(a, 64))
+}
+
+func benchmarkDuplicateGroups(a *App, want int) func(*testing.B) {
+	return func(b *testing.B) {
+		for b.Loop() {
+			groups, err := a.GetDuplicateGroups()
+			if err != nil || len(groups) != want {
+				b.Fatalf("got %d groups, want %d: %v", len(groups), want, err)
+			}
+		}
+	}
+}
+
+// Sorting every repeated hash can cost more than looking up tiny text
+// records directly. Include both extremes of duplicate density.
+func BenchmarkTextDuplicates(b *testing.B) {
+	b.Setenv("MAHPASTES_DATA_DIR", b.TempDir())
+	db, err := initDB()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 20000)
+		INSERT INTO clips(filename, content_type, data, content_hash)
+		SELECT printf('clip-%d.txt', i), 'text/plain', CAST(printf('line %d', i) AS BLOB), printf('%064x', i)
+		FROM n;`); err != nil {
+		b.Fatal(err)
+	}
+	a := &App{db: db}
+	b.Run("Unique", benchmarkDuplicateGroups(a, 0))
+	if _, err := db.Exec("UPDATE clips SET content_hash = printf('%064x', (id-1)/2)"); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("Pairs", benchmarkDuplicateGroups(a, 10000))
 }
 
 // Measure local imports through the wizard and watcher, including SQLite

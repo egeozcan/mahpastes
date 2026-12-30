@@ -2488,43 +2488,55 @@ func (a *App) MergeDuplicates(clipID int64) error {
 	return nil
 }
 
-// First find repeated hashes in hash order. Only those groups need sorting
-// for the filename/type summary. Read that metadata from the covering index:
-// the table stores filename after data, so looking it up for every group
-// (even the singletons) used to read through the library's media.
-const duplicateGroupsSQL = `
-	SELECT content_hash, MIN(filename), MIN(content_type), COUNT(*) AS cnt, MIN(id)
-	FROM clips INDEXED BY ` + clipFilenameIndex + `
-	WHERE content_hash IN (
-		SELECT content_hash FROM clips WHERE content_hash != ''
-		GROUP BY content_hash HAVING COUNT(*) > 1
-	)
-	GROUP BY content_hash
+const repeatedHashesSQL = `SELECT content_hash FROM clips WHERE content_hash != ''
+	GROUP BY content_hash HAVING COUNT(*) > 1`
+
+// Stop at the first repeated hash. Only then check for large payloads, using
+// the sizes stored in the listing index. The result only chooses a plan.
+const duplicatePlanSQL = `
+	SELECT EXISTS (SELECT 1 FROM clips INDEXED BY ` + clipListingIndex + ` WHERE LENGTH(data) >= ?)
+	FROM (` + repeatedHashesSQL + ` LIMIT 1)`
+
+// For small clips, group in hash-index order without a second sort. Looking
+// up filenames this way would read through every large blob, so for media
+// libraries take the metadata from the filename index and sort only repeats.
+const duplicateColumns = `SELECT content_hash, MIN(filename), MIN(content_type), COUNT(*) AS cnt, MIN(id) FROM clips `
+const smallDuplicateGroupsSQL = duplicateColumns + `
+	WHERE content_hash != '' GROUP BY content_hash HAVING COUNT(*) > 1
 	ORDER BY cnt DESC, content_hash`
+const duplicateGroupsSQL = duplicateColumns + `INDEXED BY ` + clipFilenameIndex + `
+	WHERE content_hash IN (` + repeatedHashesSQL + `)
+	GROUP BY content_hash ORDER BY cnt DESC, content_hash`
 
 // GetDuplicateGroups returns all groups of clips that share the same content hash.
 func (a *App) GetDuplicateGroups() ([]DuplicateGroup, error) {
-	rows, err := a.db.Query(duplicateGroupsSQL)
+	var large bool
+	if err := a.db.QueryRow(duplicatePlanSQL, sqlitePageBytes).Scan(&large); errors.Is(err, sql.ErrNoRows) {
+		return []DuplicateGroup{}, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to check for duplicate groups: %w", err)
+	}
+	query := smallDuplicateGroupsSQL
+	if large {
+		query = duplicateGroupsSQL
+	}
+	rows, err := a.db.Query(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query duplicate groups: %w", err)
 	}
 	defer rows.Close()
 
-	var groups []DuplicateGroup
+	groups := []DuplicateGroup{}
 	for rows.Next() {
 		var g DuplicateGroup
 		var filename sql.NullString
 		if err := rows.Scan(&g.ContentHash, &filename, &g.ContentType, &g.Count, &g.OldestID); err != nil {
-			log.Printf("Warning: failed to scan duplicate group: %v", err)
-			continue
+			return nil, fmt.Errorf("failed to read duplicate group: %w", err)
 		}
 		g.Filename = filename.String
 		groups = append(groups, g)
 	}
-	if groups == nil {
-		groups = []DuplicateGroup{}
-	}
-	return groups, nil
+	return groups, rows.Err()
 }
 
 // DeduplicateAll merges all duplicate groups, keeping the oldest clip in each group

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -548,18 +549,27 @@ func TestDuplicateGroupsMetadata(t *testing.T) {
 		(10, 'tied', 'text/plain', X'05', 'c', 0, NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	got, err := a.GetDuplicateGroups()
-	if err != nil || len(got) != 3 {
-		t.Fatalf("groups = %+v, %v", got, err)
-	}
 	want := []DuplicateGroup{
 		{ContentHash: "a", Filename: "b", ContentType: "image/png", Count: 3, OldestID: 1},
 		{ContentHash: "b", ContentType: "text/plain", Count: 2, OldestID: 4},
 		{ContentHash: "c", Filename: "tied", ContentType: "text/plain", Count: 2, OldestID: 9},
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("group %d = %+v, want %+v", i, got[i], want[i])
+	for _, size := range []int{1, sqlitePageBytes} {
+		if _, err := db.Exec("UPDATE clips SET data = zeroblob(?) WHERE content_hash='b'", size); err != nil {
+			t.Fatal(err)
 		}
+		var large bool
+		if err := db.QueryRow(duplicatePlanSQL, sqlitePageBytes).Scan(&large); err != nil || large != (size >= sqlitePageBytes) {
+			t.Fatalf("payload size %d, large = %t, %v", size, large, err)
+		}
+		if got, err := a.GetDuplicateGroups(); err != nil || !slices.Equal(got, want) {
+			t.Errorf("payload size %d, groups = %+v, want %+v, %v", size, got, want, err)
+		}
+	}
+	if _, err := db.Exec("DELETE FROM clips WHERE content_hash IN ('a','b','c')"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.GetDuplicateGroups(); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("expected an empty group list, got %+v, %v", got, err)
 	}
 }
