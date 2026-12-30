@@ -571,23 +571,24 @@ func TestDuplicateGroupsMetadata(t *testing.T) {
 	a := &App{db: db}
 	// The oldest ID, minimum filename and minimum type can all come from
 	// different clips. Archived and expired rows still count for deduplication.
+	// The largest group sorts last by hash and the two smaller groups tie.
 	if _, err := db.Exec(`INSERT INTO clips (id, filename, content_type, data, content_hash, is_archived, expires_at) VALUES
-		(1, 'z', 'text/plain', X'01', 'a', 1, NULL),
-		(2, 'b', 'text/plain', X'01', 'a', 0, '2000-01-01 00:00:00'),
-		(3, 'c', 'image/png', X'01', 'a', 0, NULL),
+		(1, 'z', 'text/plain', X'01', 'c', 1, NULL),
+		(2, 'b', 'text/plain', X'01', 'c', 0, '2000-01-01 00:00:00'),
+		(3, 'c', 'image/png', X'01', 'c', 0, NULL),
 		(4, NULL, 'text/plain', X'02', 'b', 0, NULL),
 		(5, NULL, 'text/plain', X'02', 'b', 0, NULL),
 		(6, 'x', 'text/plain', X'03', '', 0, NULL),
 		(7, 'x', 'text/plain', X'03', '', 0, NULL),
 		(8, 'y', 'text/plain', X'04', 'unique', 0, NULL),
-		(9, 'tied', 'text/plain', X'05', 'c', 0, NULL),
-		(10, 'tied', 'text/plain', X'05', 'c', 0, NULL)`); err != nil {
+		(9, 'tied', 'text/plain', X'05', 'a', 0, NULL),
+		(10, 'tied', 'text/plain', X'05', 'a', 0, NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	want := []DuplicateGroup{
-		{ContentHash: "a", Filename: "b", ContentType: "image/png", Count: 3, OldestID: 1},
+		{ContentHash: "c", Filename: "b", ContentType: "image/png", Count: 3, OldestID: 1},
+		{ContentHash: "a", Filename: "tied", ContentType: "text/plain", Count: 2, OldestID: 9},
 		{ContentHash: "b", ContentType: "text/plain", Count: 2, OldestID: 4},
-		{ContentHash: "c", Filename: "tied", ContentType: "text/plain", Count: 2, OldestID: 9},
 	}
 	if got, err := a.GetDuplicateGroups(); err != nil || !slices.Equal(got, want) {
 		t.Errorf("groups = %+v, want %+v, %v", got, want, err)
