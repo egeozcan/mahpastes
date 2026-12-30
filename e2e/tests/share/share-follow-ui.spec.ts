@@ -16,6 +16,7 @@
  */
 
 import { test, expect } from '../../fixtures/test-fixtures.js';
+import { selectors } from '../../helpers/selectors.js';
 
 // Valid-shape share string — passes parseShareStringClientSide. Backend is
 // stubbed so its actual decodability doesn't matter here.
@@ -173,12 +174,12 @@ test.describe('Share - Follow UI (mocked backend)', () => {
   });
 
   test('followShare retries an unreachable publisher before subscribing normally', async ({ app }) => {
-    await app.page.evaluate(() => {
+    await app.page.locator(selectors.followShare.retryButton).evaluate(retryButton => {
       const w = window as any;
       const svc = w.go.main.ShareService;
       const calls: string[][] = [];
       w.__testFollowCalls = calls;
-      document.getElementById('follow-share-retry-btn')!.addEventListener('click', () => {
+      retryButton.addEventListener('click', () => {
         calls.push(['Retry']);
       }, { capture: true, once: true });
       svc.TestFollowConnection = async (link: string) => {

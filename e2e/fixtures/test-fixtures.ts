@@ -3639,12 +3639,13 @@ export class AppHelper {
       () => !(document.getElementById('follow-share-modal')?.classList.contains('hidden') ?? true),
       { timeout: 5000 },
     );
-    await this.page.locator('#follow-share-string').fill(shareString);
+    const follow = selectors.followShare;
+    await this.page.locator(follow.link).fill(shareString);
     // The first probe can precede mDNS discovery. Only retry a failed dial
     // through the UI, keeping every probe within the same connection deadline.
-    const retry = this.page.locator('#follow-share-unreachable', { hasText: "Can't reach that peer" })
-      .getByRole('button', { name: 'Retry' });
-    const tagInput = this.page.locator('#follow-share-local-tag');
+    const retry = this.page.locator(follow.unreachable, { hasText: "Can't reach that peer" })
+      .locator(follow.retryButton);
+    const tagInput = this.page.locator(follow.localTag);
     await expect.poll(async () => {
       if (await retry.isVisible()) await retry.click();
       return tagInput.isVisible();

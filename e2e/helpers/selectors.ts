@@ -44,6 +44,13 @@ export const selectors = {
     pluginAction: '#drawer-plugin-actions [data-global-action]',
   },
 
+  followShare: {
+    link: '#follow-share-string',
+    unreachable: '#follow-share-unreachable',
+    retryButton: '#follow-share-retry-btn',
+    localTag: '#follow-share-local-tag',
+  },
+
   // Upload
   upload: {
     fileInput: '#file-input',
