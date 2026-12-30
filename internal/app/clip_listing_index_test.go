@@ -396,6 +396,9 @@ func TestClipSideQueriesNeverReadPastBlob(t *testing.T) {
 			}{l.name + " page", page, append(append([]interface{}{}, l.args...), 50, 0)})
 	}
 	check := func(stage string) {
+		if plan := listingPlan(t, a.db, duplicateGroupsSQL); strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("duplicate groups (%s) use a temporary sort: %s", stage, plan)
+		}
 		for _, q := range queries {
 			if past := clipsColumnsReadPastBlob(t, a.db, q.sql, q.args...); len(past) > 0 {
 				t.Errorf("%s (%s) reads %v through the clips table", q.name, stage, past)

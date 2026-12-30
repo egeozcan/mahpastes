@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -2539,11 +2540,11 @@ func (a *App) MergeDuplicates(clipID int64) error {
 // The hash index groups copies in order and supplies every field in the
 // summary. A table lookup for MIN(filename) would walk past every blob.
 const duplicateGroupsSQL = `
-	SELECT content_hash, MIN(filename), MIN(content_type), COUNT(*) AS cnt, MIN(id)
+	SELECT content_hash, MIN(filename), MIN(content_type), COUNT(*), MIN(id)
 	FROM clips INDEXED BY ` + clipHashIndex + `
 	WHERE content_hash != ''
 	GROUP BY content_hash HAVING COUNT(*) > 1
-	ORDER BY cnt DESC, content_hash`
+	ORDER BY content_hash`
 
 // GetDuplicateGroups returns all groups of clips that share the same content hash.
 func (a *App) GetDuplicateGroups() ([]DuplicateGroup, error) {
@@ -2563,7 +2564,15 @@ func (a *App) GetDuplicateGroups() ([]DuplicateGroup, error) {
 		g.Filename = filename.String
 		groups = append(groups, g)
 	}
-	return groups, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Keep the index's hash order for ties. Sorting the summaries in place
+	// avoids making a second copy in a temporary SQLite B-tree.
+	slices.SortStableFunc(groups, func(x, y DuplicateGroup) int {
+		return cmp.Compare(y.Count, x.Count)
+	})
+	return groups, nil
 }
 
 // DeduplicateAll merges all duplicate groups, keeping the oldest clip in each group
