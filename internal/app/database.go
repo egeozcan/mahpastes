@@ -393,6 +393,10 @@ func initDB() (*sql.DB, error) {
 	// Shares use the existing status column: status="paused" is a first-class value.
 	_, _ = db.Exec("ALTER TABLE follows ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
 
+	if err := ensureSyncSchema(db); err != nil {
+		log.Printf("Warning: Failed to create sync tables: %v", err)
+	}
+
 	// Create share_links table (revocable per-clip public URLs served at /s/{token}).
 	// Only the token's SHA-256 hash is stored; a DB leak yields no working links.
 	// ON DELETE CASCADE removes links automatically when their clip is deleted.

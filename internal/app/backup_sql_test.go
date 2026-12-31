@@ -278,6 +278,10 @@ func TestBackupTablesMatchExport(t *testing.T) {
 		`INSERT INTO shares (id, tag_id, symkey, share_id, last_seq, created_at) VALUES (1, 1, X'00', X'01', 1, 0)`,
 		`INSERT INTO follows (id, remote_peer_id, symkey, local_tag_id, created_at) VALUES (1, 'peer', X'00', 1, 0)`,
 		`INSERT INTO share_ring (id, publication_id, seq, kind, envelope_bytes, ts) VALUES (1, 1, 1, 'clip_start', X'00', 0)`,
+		`INSERT INTO syncs (id, local_tag_id, symkey, sync_id, created_at) VALUES (1, 1, X'00', X'02', 0)`,
+		`INSERT INTO sync_items (sync_row_id, item_uid, local_clip_id, local_rev, state_hash, state_cbor) VALUES (1, X'01', 1, 1, X'00', X'a0')`,
+		`INSERT INTO sync_subtags (sync_row_id, rel_path, local_rev, state_hash, state_cbor) VALUES (1, 'sub', 2, X'00', X'a0')`,
+		`INSERT INTO sync_peers (sync_row_id, peer_id, added_at) VALUES (1, 'peer2', 0)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)

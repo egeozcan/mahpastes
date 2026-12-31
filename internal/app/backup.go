@@ -576,6 +576,19 @@ func (a *App) exportDatabaseToSQL(destPath string) (BackupSummary, []string, err
 	if err != nil {
 		return summary, excluded, fmt.Errorf("failed to export share_ring: %w", err)
 	}
+	f.WriteString("\n")
+
+	// Export two-way sync tables (parents before children so FKs hold on replay).
+	for _, tbl := range []string{"syncs", "sync_items", "sync_subtags", "sync_peers"} {
+		f.WriteString("-- Table: " + tbl + "\n")
+		if _, err := exportTableToSQL(tx, tbl, f, nil); err != nil {
+			if isSQLiteNoSuchTable(err) {
+				continue
+			}
+			return summary, excluded, fmt.Errorf("failed to export %s: %w", tbl, err)
+		}
+		f.WriteString("\n")
+	}
 
 	return summary, excluded, nil
 }
@@ -595,6 +608,20 @@ func normalizeShareSeqs(db sqlExecer) error {
 		SET last_seq = MAX(
 			last_seq,
 			COALESCE((SELECT MAX(seq) FROM share_ring WHERE publication_id = shares.id), 0)
+		)`)
+	return err
+}
+
+// normalizeSyncRevs lifts every syncs.local_rev to at least the highest
+// local_rev held by any child sync_items or sync_subtags row, preventing
+// future writes from reusing revisions after a partial or hand-edited restore.
+func normalizeSyncRevs(db sqlExecer) error {
+	_, err := db.Exec(`
+		UPDATE syncs
+		SET local_rev = MAX(
+			local_rev,
+			COALESCE((SELECT MAX(local_rev) FROM sync_items WHERE sync_row_id = syncs.id), 0),
+			COALESCE((SELECT MAX(local_rev) FROM sync_subtags WHERE sync_row_id = syncs.id), 0)
 		)`)
 	return err
 }
@@ -1231,6 +1258,9 @@ func (a *App) RestoreBackup(backupPath, identityPolicy string) (err error) {
 	}
 	for _, table := range backupTables {
 		if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s", table)); err != nil {
+			if isSQLiteNoSuchTable(err) {
+				continue
+			}
 			return fmt.Errorf("failed to clear %s: %w", table, err)
 		}
 	}
@@ -1367,6 +1397,18 @@ func (a *App) RestoreBackup(backupPath, identityPolicy string) (err error) {
 	// online. The user resumes the ones they recognise.
 	if _, err := tx.Exec("UPDATE follows SET paused = 1"); err != nil {
 		return fmt.Errorf("pause restored follows: %w", err)
+	}
+	// Restored two-way syncs also start paused and reset peer revision cursors
+	// so resuming performs a safe full anti-entropy reconciliation rather than
+	// trusting stale cursors from the backup.
+	if _, err := tx.Exec("UPDATE syncs SET paused = 1"); err != nil && !isSQLiteNoSuchTable(err) {
+		return fmt.Errorf("pause restored syncs: %w", err)
+	}
+	if err := normalizeSyncRevs(tx); err != nil && !isSQLiteNoSuchTable(err) {
+		return fmt.Errorf("normalize restored sync revisions: %w", err)
+	}
+	if _, err := tx.Exec("UPDATE sync_peers SET last_remote_rev = 0"); err != nil && !isSQLiteNoSuchTable(err) {
+		return fmt.Errorf("reset restored sync_peers cursors: %w", err)
 	}
 
 	// A restored numeric clip ID must never resolve through an old Finder item.

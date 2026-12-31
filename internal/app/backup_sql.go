@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -18,10 +19,14 @@ import (
 // writes, in the order RestoreBackup clears them (children before parents, so
 // foreign keys hold). They are also the only tables a restore will write.
 var backupTables = []string{
-	"share_ring", // FK → shares(id)
-	"shares",     // FK → tags(id)
-	"follows",    // FK → tags(id)
-	"clip_tags",  // FK → clips, tags
+	"share_ring",   // FK → shares(id)
+	"shares",       // FK → tags(id)
+	"follows",      // FK → tags(id)
+	"sync_items",   // FK → syncs(id), clips(id)
+	"sync_subtags", // FK → syncs(id)
+	"sync_peers",   // FK → syncs(id)
+	"syncs",        // FK → tags(id)
+	"clip_tags",    // FK → clips, tags
 	"clips",
 	"tags",
 	"settings",
@@ -617,6 +622,22 @@ func refuseBackupRow(table string, ins *backupInsert) string {
 			name, isText := v.(string)
 			if !isText || !isBarePluginFilename(name) {
 				return "plugin rows whose filename is not a bare .lua file name"
+			}
+		}
+	case "syncs":
+		symV, hasSym := value("symkey")
+		sidV, hasSID := value("sync_id")
+		symBytes, okSym := symV.([]byte)
+		sidBytes, okSID := sidV.([]byte)
+		if !hasSym || !okSym || len(symBytes) != 32 || !hasSID || !okSID || len(sidBytes) != 16 || !bytes.Equal(sidBytes, DeriveSyncID(symBytes)) {
+			return "sync rows with malformed symkey or mismatched sync_id"
+		}
+		for _, col := range []string{"local_rev", "hlc_wall_ms", "hlc_counter"} {
+			if v, ok := value(col); ok && v != nil {
+				n, isInt := v.(int64)
+				if !isInt || n < 0 {
+					return "sync rows with negative or non-integer clock/revision fields"
+				}
 			}
 		}
 	}

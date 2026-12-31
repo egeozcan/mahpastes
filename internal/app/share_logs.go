@@ -79,3 +79,25 @@ func (b *shareLogBuffer) snapshot(followID, publicationID int64) []ShareLogEntry
 	}
 	return out
 }
+
+// snapshotSync returns entries tagged with syncID in newest-first order. If
+// syncID <= 0, returns all entries scoped to "sync".
+func (b *shareLogBuffer) snapshotSync(syncID int64) []ShareLogEntry {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	out := make([]ShareLogEntry, 0, b.count)
+	for i := 0; i < b.count; i++ {
+		idx := (b.next - 1 - i + shareLogRingCap) % shareLogRingCap
+		e := b.entries[idx]
+		if syncID > 0 {
+			if e.SyncID != syncID {
+				continue
+			}
+		} else if e.Scope != "sync" {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}

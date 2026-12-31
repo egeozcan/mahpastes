@@ -169,6 +169,31 @@ func (a *App) checkMergeTagPreconditions(sourceID, destID int64, srcName, dstNam
 	if err := a.db.QueryRow(`SELECT COUNT(*) FROM follows WHERE local_tag_id = ?`, sourceID).Scan(&followCount); err == nil && followCount > 0 {
 		blockers = append(blockers, "source tag has an incoming share (follow). Retarget or stop it first.")
 	}
+	// Block on active two-way sync root tag (or any synced tag inside source
+	// subtree whose relocated path would overlap an existing sync/share/follow).
+	var syncCount int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM syncs WHERE local_tag_id = ?`, sourceID).Scan(&syncCount); err == nil && syncCount > 0 {
+		blockers = append(blockers, "source tag is actively two-way synced. Stop the sync first.")
+	} else {
+		sRows, sErr := a.db.Query(`SELECT s.id, t.name FROM syncs s JOIN tags t ON t.id = s.local_tag_id WHERE `+underTagSQL("t.name"), srcName, srcName)
+		if sErr == nil {
+			defer sRows.Close()
+			srcPrefix := srcName + "/"
+			dstPrefix := dstName + "/"
+			for sRows.Next() {
+				var sid int64
+				var sname string
+				if err := sRows.Scan(&sid, &sname); err != nil {
+					continue
+				}
+				projected := dstPrefix + strings.TrimPrefix(sname, srcPrefix)
+				if err := checkSyncTagOverlap(a.db, projected, sid); err != nil {
+					blockers = append(blockers, fmt.Sprintf("merge would move synced tag %q into overlapping scope (%v)", sname, err))
+					break
+				}
+			}
+		}
+	}
 	// Block on any served tag in source subtree.
 	if served := a.tagIsServedInSubtree(srcName); served != "" {
 		blockers = append(blockers, fmt.Sprintf("tag %q in source subtree is currently served. Stop the server first.", served))
@@ -217,6 +242,17 @@ func (a *App) checkTagReferencePreconditions(tagID int64) ([]string, error) {
 			"tag has %d active incoming share (follow). Retarget the follow to a different tag, or stop it, then try again.",
 			followCount,
 		))
+	}
+	var syncCount int
+	if err := a.db.QueryRow(
+		`SELECT COUNT(*) FROM syncs WHERE local_tag_id = ?`, tagID,
+	).Scan(&syncCount); err != nil {
+		if !isSQLiteNoSuchTable(err) {
+			return nil, fmt.Errorf("count syncs: %w", err)
+		}
+	}
+	if syncCount > 0 {
+		blockers = append(blockers, "tag is actively two-way synced. Stop the sync first, then try again.")
 	}
 	return blockers, nil
 }
