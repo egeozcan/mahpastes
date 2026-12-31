@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
+ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK:-}}"
 
 if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
   if [[ -d "$SDK_DIR/ndk" ]]; then
@@ -67,8 +68,9 @@ for ABI in $ABIS; do
   GOOS=android \
   GOARCH="$GOARCH" \
   CC="$CC" \
-  CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \
-  go build -buildmode=c-shared -trimpath -ldflags="-s -w -checklinkname=0" \
+  CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,--build-id=none" \
+  "${GO:-go}" build -buildmode=c-shared -trimpath -buildvcs=false \
+    -ldflags="-s -w -buildid= -checklinkname=0" \
     -o "$OUT_DIR/libmahpastes.so" \
     ./mobile/androidbridge
 

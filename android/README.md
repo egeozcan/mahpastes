@@ -41,3 +41,21 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 1. In Mahpastes desktop, open **Share → Two-Way Sync** and click **+ Sync a Tag** (or click **QR** on any existing synced tag card).
 2. In Mahpastes Android, open the **Sync** tab and tap **Scan QR**.
 3. Pick a local tag name and tap **Join Sync**. Existing and new clips under that tag (and its subtags) will sync both ways.
+
+## Publishing to F-Droid
+
+The repository is configured for F-Droid inclusion:
+
+- **FOSS License:** MIT (`LICENSE` at repository root), zero Google Play Services, zero analytics/tracking.
+- **APK metadata:** `dependenciesInfo { includeInApk = false; includeInBundle = false }` in `android/app/build.gradle.kts` disables AGP's encrypted Play dependency block.
+- **Store listing:** Fastlane metadata lives in `fastlane/metadata/android/en-US/` (automatically synced by F-Droid on every release).
+- **Build recipe:** A ready-to-submit F-Droid metadata recipe is provided at `android/fdroid/com.mahpastes.android.yml`.
+
+### Submitting to Official F-Droid
+
+1. **Fastest route (Merge Request to `fdroid/fdroiddata`):**
+   - Fork [https://gitlab.com/fdroid/fdroiddata](https://gitlab.com/fdroid/fdroiddata) on GitLab.
+   - Copy `android/fdroid/com.mahpastes.android.yml` to `metadata/com.mahpastes.android.yml` in your fork.
+   - Open a Merge Request targeting `master` — F-Droid's CI will automatically lint and test-build the recipe.
+2. **Alternative route (Request For Packaging):**
+   - Open a new RFP issue at [https://gitlab.com/fdroid/rfp/-/issues/new](https://gitlab.com/fdroid/rfp/-/issues/new) referencing `https://github.com/egeozcan/mahpastes` and `android/fdroid/com.mahpastes.android.yml`.

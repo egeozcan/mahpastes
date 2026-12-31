@@ -1,0 +1,1 @@
+Encrypted P2P clipboard and paste sync across your devices

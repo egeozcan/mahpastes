@@ -13,8 +13,8 @@ android {
         applicationId = "com.mahpastes.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.10.0"
+        versionCode = 2
+        versionName = "1.10.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -45,6 +45,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    dependenciesInfo {
+        // Required for F-Droid: exclude Google-encrypted dependency metadata block.
+        includeInApk = false
+        includeInBundle = false
     }
 
     packaging {

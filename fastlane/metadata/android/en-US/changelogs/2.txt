@@ -1,0 +1,5 @@
+Initial F-Droid release of Mahpastes for Android:
+- Save, browse, search, edit, and share text, image, and file pastes
+- Hierarchical tags and subtags with two-way P2P encrypted sync and one-way sharing
+- Built-in QR scanner for instant pairing with Mahpastes desktop
+- Local-first SQLite storage and zero Google Play Services
