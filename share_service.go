@@ -145,11 +145,12 @@ func (s *ShareService) UpdateFollowTag(followID int64, newLocalTagName string) (
 type ShareStatus struct {
 	Shares  []ShareInfo  `json:"shares"`
 	Follows []FollowInfo `json:"follows"`
+	Syncs   []SyncInfo   `json:"syncs"`
 }
 
 func (s *ShareService) GetShareStatus() ShareStatus {
 	if s.app.ShareManager() == nil {
-		return ShareStatus{Shares: []ShareInfo{}, Follows: []FollowInfo{}}
+		return ShareStatus{Shares: []ShareInfo{}, Follows: []FollowInfo{}, Syncs: []SyncInfo{}}
 	}
 	ss, ff := s.app.ShareManager().GetShareStatus()
 	if ss == nil {
@@ -158,7 +159,83 @@ func (s *ShareService) GetShareStatus() ShareStatus {
 	if ff == nil {
 		ff = []FollowInfo{}
 	}
-	return ShareStatus{Shares: ss, Follows: ff}
+	var syncs []SyncInfo
+	if sm := s.app.ShareManager().Sync(); sm != nil {
+		syncs = sm.GetSyncStatus()
+	}
+	if syncs == nil {
+		syncs = []SyncInfo{}
+	}
+	return ShareStatus{Shares: ss, Follows: ff, Syncs: syncs}
+}
+
+// --- Two-Way Sync methods ---
+
+func (s *ShareService) StartSync(tagID int64) (SyncInfo, error) {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return SyncInfo{}, fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().StartSync(tagID)
+}
+
+func (s *ShareService) JoinSync(inviteString, localTagName string) (SyncInfo, error) {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return SyncInfo{}, fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().JoinSync(inviteString, localTagName)
+}
+
+func (s *ShareService) JoinSyncWithoutDial(inviteString, localTagName string) (SyncInfo, error) {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return SyncInfo{}, fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().JoinSyncWithoutDial(inviteString, localTagName)
+}
+
+func (s *ShareService) TestSyncConnection(inviteString string) error {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().TestSyncConnection(inviteString)
+}
+
+func (s *ShareService) StopSync(syncID int64) error {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().StopSync(syncID)
+}
+
+func (s *ShareService) PauseSync(syncID int64) error {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().PauseSync(syncID)
+}
+
+func (s *ShareService) ResumeSync(syncID int64) error {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().ResumeSync(syncID)
+}
+
+func (s *ShareService) ReconnectSync(syncID int64) error {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return fmt.Errorf("sync manager not initialized")
+	}
+	return s.app.ShareManager().Sync().ReconnectSync(syncID)
+}
+
+func (s *ShareService) GetSyncLogs(syncID int64) []ShareLogEntry {
+	if s.app.ShareManager() == nil || s.app.ShareManager().Sync() == nil {
+		return []ShareLogEntry{}
+	}
+	out := s.app.ShareManager().Sync().GetSyncLogs(syncID)
+	if out == nil {
+		out = []ShareLogEntry{}
+	}
+	return out
 }
 
 // AgeShareRingForTest shifts every share_ring row's `ts` column back by the

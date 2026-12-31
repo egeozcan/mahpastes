@@ -8,6 +8,7 @@ type APIKeyCreateResult = coreapp.APIKeyCreateResult
 type ServeInfo = coreapp.ServeInfo
 type ShareInfo = coreapp.ShareInfo
 type FollowInfo = coreapp.FollowInfo
+type SyncInfo = coreapp.SyncInfo
 type ShareLogEntry = coreapp.ShareLogEntry
 type ShareLinkInfo = coreapp.ShareLinkInfo
 type ShareLinkCreateResult = coreapp.ShareLinkCreateResult

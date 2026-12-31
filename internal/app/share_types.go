@@ -166,8 +166,9 @@ type FollowInfo struct {
 type ShareLogEntry struct {
 	Timestamp     int64  `json:"timestamp"` // unix seconds
 	Level         string `json:"level"`     // "info" | "warn" | "error"
-	Scope         string `json:"scope"`     // "follow" | "share" | "system"
+	Scope         string `json:"scope"`     // "follow" | "share" | "sync" | "system"
 	FollowID      int64  `json:"follow_id,omitempty"`
 	PublicationID int64  `json:"publication_id,omitempty"`
+	SyncID        int64  `json:"sync_id,omitempty"`
 	Message       string `json:"message"`
 }

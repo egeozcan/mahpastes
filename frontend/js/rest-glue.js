@@ -379,7 +379,7 @@
         // instance-global); show them nothing shared rather than an error on
         // every 2s folder-status poll.
         GetShareStatus: () => fetchJSON(`${api}/share`).catch((e) => {
-            if (e && e.status === 403) return { shares: [], follows: [] };
+            if (e && e.status === 403) return { shares: [], follows: [], syncs: [] };
             throw e;
         }),
         StartShare: (tagID) => postJSON(`${api}/share/publish`, { tag_id: tagID }),
@@ -395,6 +395,15 @@
         ResumeFollow: (id) => del(`${api}/share/follow/${id}/pause`),
         UpdateFollowTag: (id, localTagName) => putJSON(`${api}/share/follow/${id}/tag`, { local_tag_name: localTagName }),
         GetShareLogs: (followID, publicationID) => fetchJSON(`${api}/share/logs?follow_id=${followID || 0}&publication_id=${publicationID || 0}`),
+        StartSync: (tagID) => postJSON(`${api}/sync/start`, { tag_id: tagID }),
+        JoinSync: (inviteString, localTagName) => postJSON(`${api}/sync/join`, { invite_string: inviteString, local_tag_name: localTagName }),
+        JoinSyncWithoutDial: (inviteString, localTagName) => postJSON(`${api}/sync/join-direct`, { invite_string: inviteString, local_tag_name: localTagName }),
+        TestSyncConnection: (inviteString) => postJSON(`${api}/sync/test-join`, { invite_string: inviteString }),
+        StopSync: (id) => del(`${api}/sync/${id}`),
+        PauseSync: (id) => putJSON(`${api}/sync/${id}/pause`, {}),
+        ResumeSync: (id) => del(`${api}/sync/${id}/pause`),
+        ReconnectSync: (id) => postJSON(`${api}/sync/${id}/reconnect`, {}),
+        GetSyncLogs: (id) => fetchJSON(`${api}/sync/${id || 0}/logs`),
     };
     window.go.main.LinkService = {
         CreateShareLink: (clipID, name, expiresInSeconds, maxDownloads) => postJSON(`${api}/links`, {

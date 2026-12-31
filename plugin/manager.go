@@ -180,8 +180,10 @@ type Manager struct {
 	updateChecker    *UpdateChecker
 	metadataGet      MetadataGetFunc
 	metadataUpdate   MetadataUpdateFunc
-	tagHost          TagHostFuncs
-	clipsDeleted     ClipsDeletedFunc
+	tagHost           TagHostFuncs
+	clipsDeleted      ClipsDeletedFunc
+	clipsBeforeDelete ClipsBeforeDeleteFunc
+	clipsArchived     ClipsArchivedFunc
 }
 
 // NewManager creates a new plugin manager
@@ -240,6 +242,13 @@ func (m *Manager) SetTagUpdateFunc(fn TagUpdateFunc) {
 // plugins load.
 func (m *Manager) SetClipsDeletedFunc(fn ClipsDeletedFunc) {
 	m.clipsDeleted = fn
+}
+
+// SetClipsSyncFuncs registers pre-delete and archive callbacks so plugin clip
+// mutations propagate to two-way sync groups.
+func (m *Manager) SetClipsSyncFuncs(beforeDel ClipsBeforeDeleteFunc, onArch ClipsArchivedFunc) {
+	m.clipsBeforeDelete = beforeDel
+	m.clipsArchived = onArch
 }
 
 // clipsDeletedFor returns the clips-deleted host function for one plugin,
@@ -419,6 +428,8 @@ func (m *Manager) loadPlugin(p *Plugin) error {
 	// Register APIs
 	clipsAPI := NewClipsAPI(m.db, manifest.Network)
 	clipsAPI.onDeleted = m.clipsDeletedFor(sandbox)
+	clipsAPI.onBeforeDelete = m.clipsBeforeDelete
+	clipsAPI.onArchived = m.clipsArchived
 	clipsAPI.Register(sandbox.GetState())
 
 	// urlKeys: settings whose value only the user may write (a url setting

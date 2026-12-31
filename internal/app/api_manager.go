@@ -453,6 +453,17 @@ func (am *APIManager) Start(port int, bindAll bool) (APIStatus, error) {
 		mux.HandleFunc("PUT /api/v1/share/follow/{id}/tag", shareRoute("admin", am.handleUpdateFollowTag))
 		mux.HandleFunc("GET /api/v1/share/logs", shareRoute("viewer", am.handleGetShareLogs))
 
+		// Two-way P2P Sync (same unscoped-key security boundary as one-way Share).
+		mux.HandleFunc("POST /api/v1/sync/start", shareRoute("admin", am.handleStartSync))
+		mux.HandleFunc("POST /api/v1/sync/join", shareRoute("admin", am.handleJoinSync))
+		mux.HandleFunc("POST /api/v1/sync/join-direct", shareRoute("admin", am.handleJoinSyncWithoutDial))
+		mux.HandleFunc("POST /api/v1/sync/test-join", shareRoute("admin", am.handleTestSyncConnection))
+		mux.HandleFunc("DELETE /api/v1/sync/{id}", shareRoute("admin", am.handleStopSync))
+		mux.HandleFunc("PUT /api/v1/sync/{id}/pause", shareRoute("admin", am.handlePauseSync))
+		mux.HandleFunc("DELETE /api/v1/sync/{id}/pause", shareRoute("admin", am.handleResumeSync))
+		mux.HandleFunc("POST /api/v1/sync/{id}/reconnect", shareRoute("admin", am.handleReconnectSync))
+		mux.HandleFunc("GET /api/v1/sync/{id}/logs", shareRoute("viewer", am.handleGetSyncLogs))
+
 		// API keys and web UI auth
 		mux.HandleFunc("GET /api/v1/status", am.handleAPIStatus)
 		mux.HandleFunc("POST /api/v1/keys", am.authMiddleware(am.requireRole("admin", am.handleCreateKey)))
@@ -2157,6 +2168,7 @@ func (am *APIManager) handleArchiveClip(w http.ResponseWriter, r *http.Request) 
 	if am.app.pluginManager != nil {
 		am.app.emitPluginEvent("clip:archived", map[string]interface{}{"id": id})
 	}
+	am.app.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged([]int64{id}) })
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -2184,6 +2196,7 @@ func (am *APIManager) handleUnarchiveClip(w http.ResponseWriter, r *http.Request
 	if am.app.pluginManager != nil {
 		am.app.emitPluginEvent("clip:unarchived", map[string]interface{}{"id": id})
 	}
+	am.app.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged([]int64{id}) })
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -4563,24 +4576,34 @@ func (am *APIManager) handleFindClipsByFilenameAndTag(w http.ResponseWriter, r *
 
 func (am *APIManager) handleGetShareStatus(w http.ResponseWriter, r *http.Request) {
 	if am.app.shareManager == nil {
-		am.jsonOK(w, map[string]any{"shares": []ShareInfo{}, "follows": []FollowInfo{}})
+		am.jsonOK(w, map[string]any{"shares": []ShareInfo{}, "follows": []FollowInfo{}, "syncs": []SyncInfo{}})
 		return
 	}
 	shares, follows := am.app.shareManager.GetShareStatus()
 	if shares == nil {
 		shares = []ShareInfo{}
 	}
-	// The share string is the whole follow capability (publisher peer id +
-	// symkey). Viewers and editors may see that a tag is shared, not the key.
+	var syncs []SyncInfo
+	if sm := am.app.shareManager.Sync(); sm != nil {
+		syncs = sm.GetSyncStatus()
+	}
+	if syncs == nil {
+		syncs = []SyncInfo{}
+	}
+	// Share and sync invite strings are bearer capabilities (peer id + symkey).
+	// Viewers and editors may see status, never the secret key.
 	if getKeyContext(r).Role != "admin" {
 		for i := range shares {
 			shares[i].ShareString = ""
+		}
+		for i := range syncs {
+			syncs[i].InviteString = ""
 		}
 	}
 	if follows == nil {
 		follows = []FollowInfo{}
 	}
-	am.jsonOK(w, map[string]any{"shares": shares, "follows": follows})
+	am.jsonOK(w, map[string]any{"shares": shares, "follows": follows, "syncs": syncs})
 }
 
 func (am *APIManager) handleStartShare(w http.ResponseWriter, r *http.Request) {
@@ -4772,6 +4795,132 @@ func (am *APIManager) handleGetShareLogs(w http.ResponseWriter, r *http.Request)
 	followID, _ := strconv.ParseInt(r.URL.Query().Get("follow_id"), 10, 64)
 	pubID, _ := strconv.ParseInt(r.URL.Query().Get("publication_id"), 10, 64)
 	logs := am.app.shareManager.GetShareLogs(followID, pubID)
+	if logs == nil {
+		logs = []ShareLogEntry{}
+	}
+	am.jsonOK(w, logs)
+}
+
+// --- Two-Way Sync Handlers ---
+
+func (am *APIManager) handleStartSync(w http.ResponseWriter, r *http.Request) {
+	if am.app.shareManager == nil || am.app.shareManager.Sync() == nil {
+		am.jsonError(w, http.StatusInternalServerError, "sync manager not initialized")
+		return
+	}
+	var body struct {
+		TagID int64 `json:"tag_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		am.jsonError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	info, err := am.app.shareManager.Sync().StartSync(body.TagID)
+	if err != nil {
+		am.jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(info)
+}
+
+func (am *APIManager) handleJoinSync(w http.ResponseWriter, r *http.Request) {
+	am.handleJoinSyncCreate(w, r, false)
+}
+
+func (am *APIManager) handleJoinSyncWithoutDial(w http.ResponseWriter, r *http.Request) {
+	am.handleJoinSyncCreate(w, r, true)
+}
+
+func (am *APIManager) handleJoinSyncCreate(w http.ResponseWriter, r *http.Request, direct bool) {
+	if am.app.shareManager == nil || am.app.shareManager.Sync() == nil {
+		am.jsonError(w, http.StatusInternalServerError, "sync manager not initialized")
+		return
+	}
+	var body struct {
+		InviteString string `json:"invite_string"`
+		LocalTagName string `json:"local_tag_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		am.jsonError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	var info SyncInfo
+	var err error
+	if direct {
+		info, err = am.app.shareManager.Sync().JoinSyncWithoutDial(body.InviteString, body.LocalTagName)
+	} else {
+		info, err = am.app.shareManager.Sync().JoinSync(body.InviteString, body.LocalTagName)
+	}
+	if err != nil {
+		am.jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(info)
+}
+
+func (am *APIManager) handleTestSyncConnection(w http.ResponseWriter, r *http.Request) {
+	if am.app.shareManager == nil || am.app.shareManager.Sync() == nil {
+		am.jsonError(w, http.StatusInternalServerError, "sync manager not initialized")
+		return
+	}
+	var body struct {
+		InviteString string `json:"invite_string"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		am.jsonError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := am.app.shareManager.Sync().TestSyncConnection(body.InviteString); err != nil {
+		am.jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (am *APIManager) handleStopSync(w http.ResponseWriter, r *http.Request) {
+	am.handleSyncIDOnly(w, r, func(id int64) error { return am.app.shareManager.Sync().StopSync(id) })
+}
+
+func (am *APIManager) handlePauseSync(w http.ResponseWriter, r *http.Request) {
+	am.handleSyncIDOnly(w, r, func(id int64) error { return am.app.shareManager.Sync().PauseSync(id) })
+}
+
+func (am *APIManager) handleResumeSync(w http.ResponseWriter, r *http.Request) {
+	am.handleSyncIDOnly(w, r, func(id int64) error { return am.app.shareManager.Sync().ResumeSync(id) })
+}
+
+func (am *APIManager) handleReconnectSync(w http.ResponseWriter, r *http.Request) {
+	am.handleSyncIDOnly(w, r, func(id int64) error { return am.app.shareManager.Sync().ReconnectSync(id) })
+}
+
+func (am *APIManager) handleSyncIDOnly(w http.ResponseWriter, r *http.Request, fn func(int64) error) {
+	if am.app.shareManager == nil || am.app.shareManager.Sync() == nil {
+		am.jsonError(w, http.StatusInternalServerError, "sync manager not initialized")
+		return
+	}
+	id, err := parseIntParam(r.PathValue("id"))
+	if err != nil {
+		am.jsonError(w, http.StatusBadRequest, "invalid sync id")
+		return
+	}
+	if err := fn(id); err != nil {
+		am.jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (am *APIManager) handleGetSyncLogs(w http.ResponseWriter, r *http.Request) {
+	if am.app.shareManager == nil || am.app.shareManager.Sync() == nil {
+		am.jsonOK(w, []ShareLogEntry{})
+		return
+	}
+	id, _ := parseIntParam(r.PathValue("id"))
+	logs := am.app.shareManager.Sync().GetSyncLogs(id)
 	if logs == nil {
 		logs = []ShareLogEntry{}
 	}

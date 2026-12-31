@@ -64,6 +64,9 @@ func openBackupTestDBWithDriver(t *testing.T, driverName, dsn string) *sql.DB {
 			t.Fatalf("create table: %v\nSQL: %s", err, s)
 		}
 	}
+	if err := ensureSyncSchema(db); err != nil {
+		t.Fatalf("ensureSyncSchema: %v", err)
+	}
 	return db
 }
 

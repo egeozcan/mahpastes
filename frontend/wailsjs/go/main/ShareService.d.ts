@@ -15,21 +15,39 @@ export function GetShareLogs(arg1:number,arg2:number):Promise<Array<app.ShareLog
 
 export function GetShareStatus():Promise<main.ShareStatus>;
 
+export function GetSyncLogs(arg1:number):Promise<Array<app.ShareLogEntry>>;
+
+export function JoinSync(arg1:string,arg2:string):Promise<app.SyncInfo>;
+
+export function JoinSyncWithoutDial(arg1:string,arg2:string):Promise<app.SyncInfo>;
+
 export function PauseFollow(arg1:number):Promise<void>;
 
 export function PauseShare(arg1:number):Promise<void>;
 
+export function PauseSync(arg1:number):Promise<void>;
+
 export function ReconnectFollow(arg1:number):Promise<void>;
+
+export function ReconnectSync(arg1:number):Promise<void>;
 
 export function ResumeFollow(arg1:number):Promise<void>;
 
 export function ResumeShare(arg1:number):Promise<void>;
 
+export function ResumeSync(arg1:number):Promise<void>;
+
 export function StartShare(arg1:number):Promise<app.ShareInfo>;
+
+export function StartSync(arg1:number):Promise<app.SyncInfo>;
 
 export function StopShare(arg1:number):Promise<void>;
 
+export function StopSync(arg1:number):Promise<void>;
+
 export function TestFollowConnection(arg1:string):Promise<void>;
+
+export function TestSyncConnection(arg1:string):Promise<void>;
 
 export function Unfollow(arg1:number):Promise<void>;
 
