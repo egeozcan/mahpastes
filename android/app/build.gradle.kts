@@ -13,8 +13,8 @@ android {
         applicationId = "com.mahpastes.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.11.0"
+        versionCode = 4
+        versionName = "1.11.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -73,6 +73,11 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Compress native Go .so libraries in the APK (extractNativeLibs=true)
+            // to significantly reduce APK download size (recommended by F-Droid).
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

@@ -1,0 +1,2 @@
+Mahpastes 1.11.1:
+- Enable jniLibs.useLegacyPackaging to compress native Go libraries and significantly reduce APK download size
