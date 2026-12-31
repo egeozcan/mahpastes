@@ -126,10 +126,17 @@ type ShareManager struct {
 	loopMu   sync.Mutex
 	stopping bool
 	loopWG   sync.WaitGroup
+
+	// netMu/netStarted gate lazy WAN DHT bootstrap and LAN mDNS startup so
+	// fresh installs with no active shares, follows, or syncs make zero
+	// outbound network connections on launch.
+	netMu      sync.Mutex
+	netStarted bool
 }
 
-// NewShareManager loads identity, starts the libp2p host + DHT, and returns
-// the manager ready for ResumeAll.
+// NewShareManager loads identity and prepares the local libp2p host + DHT
+// without joining the public network. WAN DHT bootstrap and LAN mDNS discovery
+// start lazily via EnsureNetworkStarted once a share, follow, or sync is active.
 func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*ShareManager, error) {
 	ctx, cancel := context.WithCancel(parent)
 
@@ -153,9 +160,7 @@ func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*Share
 	// DHT. Being reached through a relay needs only the STOP side, which
 	// libp2p.EnableRelay (in shareHostOptions) already registers.
 
-	// Kademlia DHT. Publisher=auto-server, but we don't know yet which role
-	// this node plays; auto-server is safe for both because a node without
-	// publications just doesn't serve publication lookups.
+	// Kademlia DHT (lazy-bootstrapped on first active share/follow/sync).
 	kad, err := dht.New(ctx, h, dht.Mode(dht.ModeAutoServer))
 	if err != nil {
 		h.Close()
@@ -163,38 +168,6 @@ func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*Share
 		return nil, fmt.Errorf("dht.New: %w", err)
 	}
 	relays.setRoutingPeers(kad.RoutingTable().ListPeers)
-
-	// Seeded WAN bootstrap: connect to well-known bootstrap peers so the DHT
-	// routing table is populated and FindPeer works for cross-network discovery.
-	// Guarded by MAHPASTES_SHARE_DISABLE_WAN_BOOTSTRAP=1 so e2e tests (which run
-	// fully offline on localhost) skip the public network connections and rely on
-	// mDNS discovery instead.
-	if os.Getenv("MAHPASTES_SHARE_DISABLE_WAN_BOOTSTRAP") != "1" {
-		var wg sync.WaitGroup
-		for _, addr := range dht.DefaultBootstrapPeers {
-			pi, err := peer.AddrInfoFromP2pAddr(addr)
-			if err != nil {
-				log.Printf("share: invalid bootstrap addr %s: %v", addr, err)
-				continue
-			}
-			wg.Add(1)
-			go func(pi peer.AddrInfo) {
-				defer wg.Done()
-				cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				defer cancel()
-				if err := h.Connect(cctx, pi); err != nil {
-					// Non-fatal: many bootstrap peers reject new connections;
-					// we only need one to succeed for the DHT to work.
-					return
-				}
-			}(*pi)
-		}
-		// Don't wait — connections happen in background. Bootstrap can proceed.
-	}
-
-	if err := kad.Bootstrap(ctx); err != nil {
-		log.Printf("share: DHT bootstrap returned error (non-fatal): %v", err)
-	}
 
 	m := &ShareManager{
 		ctx:          ctx,
@@ -218,26 +191,116 @@ func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*Share
 	}
 	m.syncMgr = syncMgr
 
-	// mDNS discovery: automatically find and connect to other mahpastes instances
-	// on the same host or LAN without needing a populated DHT routing table.
-	// This is the primary discovery mechanism for same-host e2e tests.
-	mdnsSvc := newPlatformMDNS(h, mdnsServiceTag, &mdnsNotifee{
-		host:       h,
-		ctx:        ctx,
-		onPeerConn: syncMgr.NotifyPeerConnected,
-	})
-	if err := mdnsSvc.Start(); err != nil {
-		log.Printf("share: mdns start (non-fatal): %v", err)
-	} else {
-		// Assign only a live service: a typed nil pointer stored in this
-		// interface is non-nil and panics during shutdown.
-		m.mdnsSvc = mdnsSvc
-	}
-
 	// Register the one-way share application protocol.
 	h.SetStreamHandler(ShareProtocolID, m.handlePublisherStream)
 
 	return m, nil
+}
+
+// NetworkStarted reports whether WAN DHT bootstrap and LAN mDNS discovery
+// have been started.
+func (m *ShareManager) NetworkStarted() bool {
+	if m == nil {
+		return false
+	}
+	m.netMu.Lock()
+	defer m.netMu.Unlock()
+	return m.netStarted
+}
+
+// HasActiveWork reports whether any publication, follow, or two-way sync is
+// currently active (not paused).
+func (m *ShareManager) HasActiveWork() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	for _, p := range m.publications {
+		p.fmu.Lock()
+		active := p.status == "active"
+		p.fmu.Unlock()
+		if active {
+			m.mu.RUnlock()
+			return true
+		}
+	}
+	for _, f := range m.follows {
+		f.mu.Lock()
+		active := !f.paused
+		f.mu.Unlock()
+		if active {
+			m.mu.RUnlock()
+			return true
+		}
+	}
+	m.mu.RUnlock()
+
+	if m.syncMgr != nil {
+		for _, g := range m.syncMgr.snapshotGroups() {
+			g.mu.Lock()
+			active := !g.paused
+			g.mu.Unlock()
+			if active {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// EnsureNetworkStarted lazily connects to WAN DHT bootstrap peers, starts
+// Kademlia DHT refresh, and starts LAN mDNS discovery on first active share,
+// follow, or sync. Safe to call concurrently and idempotent.
+func (m *ShareManager) EnsureNetworkStarted() {
+	if m == nil || m.host == nil {
+		return
+	}
+	m.loopMu.Lock()
+	stopping := m.stopping
+	m.loopMu.Unlock()
+	if stopping {
+		return
+	}
+
+	m.netMu.Lock()
+	if m.netStarted {
+		m.netMu.Unlock()
+		return
+	}
+	m.netStarted = true
+	m.netMu.Unlock()
+
+	// Seeded WAN bootstrap: connect to well-known bootstrap peers so the DHT
+	// routing table is populated and FindPeer works for cross-network discovery.
+	// Guarded by MAHPASTES_SHARE_DISABLE_WAN_BOOTSTRAP=1 so e2e tests (which run
+	// fully offline on localhost) skip the public network connections and rely on
+	// mDNS discovery instead.
+	if os.Getenv("MAHPASTES_SHARE_DISABLE_WAN_BOOTSTRAP") != "1" {
+		for _, addr := range dht.DefaultBootstrapPeers {
+			pi, err := peer.AddrInfoFromP2pAddr(addr)
+			if err != nil {
+				log.Printf("share: invalid bootstrap addr %s: %v", addr, err)
+				continue
+			}
+			go func(pi peer.AddrInfo) {
+				cctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+				defer cancel()
+				if err := m.host.Connect(cctx, pi); err != nil {
+					// Non-fatal: many bootstrap peers reject new connections;
+					// we only need one to succeed for the DHT to work.
+					return
+				}
+			}(*pi)
+		}
+	}
+
+	if m.dht != nil {
+		if err := m.dht.Bootstrap(m.ctx); err != nil {
+			log.Printf("share: DHT bootstrap returned error (non-fatal): %v", err)
+		}
+	}
+
+	m.RefreshMDNS()
 }
 
 // Host exposes the libp2p host for tests and advanced operations.
@@ -1442,6 +1505,7 @@ func (m *ShareManager) StartShare(tagID int64) (ShareInfo, error) {
 	}
 
 	m.registerPublication(id, tagID, shareID, symkey, "active")
+	m.EnsureNetworkStarted()
 
 	info = ShareInfo{
 		ID: id, TagID: tagID, TagName: tagName,
@@ -1584,6 +1648,7 @@ func (m *ShareManager) ResumeShare(tagID int64) error {
 	}
 	pub.setStatusLocked("active")
 	pub.fmu.Unlock()
+	m.EnsureNetworkStarted()
 
 	m.logs.append(ShareLogEntry{
 		Level: "info", Scope: "share", PublicationID: pub.id,
@@ -1655,6 +1720,7 @@ func (m *ShareManager) ResumeFollow(id int64) error {
 	if !wasPaused {
 		return nil
 	}
+	m.EnsureNetworkStarted()
 	select {
 	case f.reconnectSignal <- struct{}{}:
 	default:
@@ -2118,6 +2184,7 @@ func (m *ShareManager) Follow(shareString, localTagName string) (FollowInfo, err
 	if err != nil {
 		return info, err
 	}
+	m.EnsureNetworkStarted()
 	dctx, dcancel := context.WithTimeout(m.ctx, 10*time.Second)
 	defer dcancel()
 	if err := m.dialByPeerID(dctx, pid); err != nil {
@@ -2135,6 +2202,7 @@ func (m *ShareManager) TestFollowConnection(shareString string) error {
 	if err != nil {
 		return err
 	}
+	m.EnsureNetworkStarted()
 	dctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
 	defer cancel()
 	if err := m.dialByPeerID(dctx, pid); err != nil {
@@ -2153,6 +2221,7 @@ func (m *ShareManager) FollowWithoutDial(shareString, localTagName string) (Foll
 	if err != nil {
 		return info, err
 	}
+	m.EnsureNetworkStarted()
 	return m.followCommit(pid, symkey, localTagName)
 }
 
@@ -2244,6 +2313,7 @@ func (m *ShareManager) Unfollow(followID int64) error {
 // dialByPeerID finds addrs via peerstore (fast path) or DHT (slow path) and
 // opens the stream with a handshake at since_seq = lastSeq.
 func (m *ShareManager) dialByPeerID(ctx context.Context, pid peer.ID) error {
+	m.EnsureNetworkStarted()
 	// Fast path: cached addrs.
 	if addrs := m.host.Peerstore().Addrs(pid); len(addrs) > 0 {
 		if err := m.host.Connect(ctx, peer.AddrInfo{ID: pid, Addrs: addrs}); err == nil {
@@ -2767,6 +2837,9 @@ func (m *ShareManager) ResumeAll() error {
 			return fmt.Errorf("resume syncs: %w", err)
 		}
 	}
+	if m.HasActiveWork() {
+		m.EnsureNetworkStarted()
+	}
 	return nil
 }
 
@@ -2786,6 +2859,7 @@ func (m *ShareManager) ReconnectFollow(id int64) error {
 	if !ok {
 		return fmt.Errorf("no follow %d", id)
 	}
+	m.EnsureNetworkStarted()
 
 	f.mu.Lock()
 	cancel := f.sessionCancel

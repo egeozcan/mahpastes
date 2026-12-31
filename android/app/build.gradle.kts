@@ -13,13 +13,15 @@ android {
         applicationId = "com.mahpastes.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.11.1"
+        versionCode = 5
+        versionName = "1.11.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // Ship arm64-v8a only until modernc.org/libc stops invoking x86_64
+            // SYS_LSTAT (syscall 6), which Android's seccomp filter blocks.
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
@@ -88,7 +90,7 @@ android {
     }
 }
 
-val requiredNativeAbis = listOf("arm64-v8a", "x86_64")
+val requiredNativeAbis = listOf("arm64-v8a")
 val verifyGoNativeLibs by tasks.registering {
     doLast {
         val missing = requiredNativeAbis.filter { abi ->

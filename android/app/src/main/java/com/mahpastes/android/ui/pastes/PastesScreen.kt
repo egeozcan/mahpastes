@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -119,6 +120,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.mahpastes.android.AppQuickAction
 import com.mahpastes.android.core.AndroidContentHelper
@@ -136,6 +138,8 @@ import com.mahpastes.android.data.SyncStatusHelper
 import com.mahpastes.android.data.Tag
 import com.mahpastes.android.data.TagTreeHelper
 import com.mahpastes.android.data.UploadClipResult
+import com.mahpastes.android.ui.ComposePasteDraft
+import com.mahpastes.android.ui.MahpastesDraftViewModel
 import com.mahpastes.android.ui.components.SnackbarController
 import com.mahpastes.android.ui.components.TagFilterChip
 import com.mahpastes.android.ui.components.TagPill
@@ -158,6 +162,7 @@ fun PastesScreen(
     selectedTagId: Long?,
     onSelectTagId: (Long?) -> Unit,
     refreshTick: Int,
+    draftViewModel: MahpastesDraftViewModel,
     pendingQuickAction: AppQuickAction? = null,
     onClearQuickAction: () -> Unit = {},
     onUnsavedWorkChanged: (Boolean) -> Unit = {},
@@ -184,19 +189,33 @@ fun PastesScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
     var showNewPasteSheet by remember { mutableStateOf(false) }
-    var showTextComposeDialog by remember { mutableStateOf(false) }
-    var composeInitialText by remember { mutableStateOf("") }
-    var composeForceLocalOnly by remember { mutableStateOf(false) }
+    val composeDraft = draftViewModel.composeDraft
     var pendingFileUri by remember { mutableStateOf<Uri?>(null) }
     var pendingFileForceLocalOnly by remember { mutableStateOf(false) }
     var quickTaggingClip by remember { mutableStateOf<Clip?>(null) }
 
-    val hasUnsavedDialogWork = showTextComposeDialog || pendingFileUri != null
+    val hasUnsavedDialogWork = composeDraft != null || pendingFileUri != null
     LaunchedEffect(hasUnsavedDialogWork) {
         onUnsavedWorkChanged(hasUnsavedDialogWork)
     }
     DisposableEffect(Unit) {
         onDispose { onUnsavedWorkChanged(false) }
+    }
+
+    fun openTextCompose(initialText: String, forceLocalOnly: Boolean = false) {
+        val safeInitialTags = if (
+            forceLocalOnly ||
+            SyncStatusHelper.isSharedOrSyncedTag(selectedTagId, tags, shareStatus, shareStatusLoaded, engine.p2pEnabled)
+        ) {
+            emptySet()
+        } else {
+            setOfNotNull(selectedTagId)
+        }
+        draftViewModel.openComposeDraft(
+            initialText = initialText,
+            initialSelectedTags = safeInitialTags,
+            forceLocalOnly = forceLocalOnly,
+        )
     }
 
     val syncedTagIds = remember(shareStatus, tags) {
@@ -430,9 +449,7 @@ fun PastesScreen(
         val uri = AndroidContentHelper.readClipboardUri(context)
         when {
             !text.isNullOrBlank() -> {
-                composeInitialText = text
-                composeForceLocalOnly = true
-                showTextComposeDialog = true
+                openTextCompose(initialText = text, forceLocalOnly = true)
             }
             uri != null -> {
                 pendingFileForceLocalOnly = true
@@ -510,9 +527,7 @@ fun PastesScreen(
     LaunchedEffect(pendingQuickAction, windowInfo.isWindowFocused) {
         when (val action = pendingQuickAction) {
             is AppQuickAction.NewNote -> {
-                composeInitialText = ""
-                composeForceLocalOnly = true
-                showTextComposeDialog = true
+                openTextCompose(initialText = "", forceLocalOnly = true)
                 onClearQuickAction()
             }
             is AppQuickAction.PasteClipboard -> {
@@ -742,8 +757,7 @@ fun PastesScreen(
                         },
                         onPasteClipboard = { pasteClipboardNow() },
                         onNewText = {
-                            composeInitialText = ""
-                            showTextComposeDialog = true
+                            openTextCompose(initialText = "")
                         },
                     )
                 } else if (gridView) {
@@ -855,13 +869,11 @@ fun PastesScreen(
                         val text = AndroidContentHelper.readClipboardDirectText(context)
                         val uri = AndroidContentHelper.readClipboardUri(context)
                         if (text != null) {
-                            composeInitialText = text
-                            showTextComposeDialog = true
+                            openTextCompose(initialText = text)
                         } else if (uri != null) {
                             pendingFileUri = uri
                         } else {
-                            composeInitialText = ""
-                            showTextComposeDialog = true
+                            openTextCompose(initialText = "")
                         }
                     },
                 )
@@ -871,8 +883,7 @@ fun PastesScreen(
                     subtitle = "Write a paste and choose tags to sync",
                     onClick = {
                         showNewPasteSheet = false
-                        composeInitialText = ""
-                        showTextComposeDialog = true
+                        openTextCompose(initialText = "")
                     },
                 )
                 SheetActionRow(
@@ -889,23 +900,17 @@ fun PastesScreen(
         }
     }
 
-    if (showTextComposeDialog) {
-        val safeInitialTags = if (
-            composeForceLocalOnly ||
-            SyncStatusHelper.isSharedOrSyncedTag(selectedTagId, tags, shareStatus, shareStatusLoaded, engine.p2pEnabled)
-        ) {
-            emptySet()
-        } else {
-            setOfNotNull(selectedTagId)
-        }
+    composeDraft?.let { activeDraft ->
         NewTextPasteDialog(
-            initialText = composeInitialText,
+            draft = activeDraft,
             tags = tags,
             shareStatus = shareStatus,
-            initialSelectedTags = safeInitialTags,
             syncedTagIds = syncedTagIds,
             pausedSyncedTagIds = pausedSyncedTagIds,
             publishedTagIds = publishedTagIds,
+            onTextChange = { draftViewModel.updateComposeText(it) },
+            onFilenameChange = { draftViewModel.updateComposeFilename(it) },
+            onSelectedTagsChange = { draftViewModel.updateComposeSelectedTags(it) },
             onCreateTagSuspend = ::createTagAndReturn,
             onSaveSuspend = { filename, text, chosenTags ->
                 val knownTagsSnapshot = tags
@@ -926,16 +931,14 @@ fun PastesScreen(
                 }
             },
             onSuccess = { result ->
-                showTextComposeDialog = false
-                composeForceLocalOnly = false
+                draftViewModel.clearComposeDraft()
                 if (showArchived) showArchived = false
                 RecentTagStore.recordUsedTags(context, result.appliedTagIds)
                 snackbar.show(formatUploadFeedback(result, "Paste saved"))
                 onDataChanged(RefreshScope.ALL)
             },
             onDismiss = {
-                showTextComposeDialog = false
-                composeForceLocalOnly = false
+                draftViewModel.clearComposeDraft()
             },
         )
     }
@@ -1522,31 +1525,48 @@ private fun EmptyPastesState(
 
 @Composable
 fun NewTextPasteDialog(
-    initialText: String,
+    draft: ComposePasteDraft,
     tags: List<Tag>,
     shareStatus: ShareStatus,
-    initialSelectedTags: Set<Long>,
     syncedTagIds: Set<Long>,
     pausedSyncedTagIds: Set<Long> = emptySet(),
     publishedTagIds: Set<Long> = emptySet(),
+    onTextChange: (String) -> Unit,
+    onFilenameChange: (String) -> Unit,
+    onSelectedTagsChange: (Set<Long>) -> Unit,
     onCreateTagSuspend: suspend (String) -> Tag?,
     onSaveSuspend: suspend (filename: String, text: String, tagIds: Set<Long>) -> Result<UploadClipResult>,
     onSuccess: (UploadClipResult) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf(initialText) }
-    var filename by remember { mutableStateOf("") }
-    var selectedTags by remember { mutableStateOf(initialSelectedTags) }
+    val extColors = MahpastesThemeTokens.colors
+    val text = draft.text
+    val filename = draft.filename
+    val selectedTags = draft.selectedTags
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
 
     val destination = remember(selectedTags, tags, shareStatus) {
         SyncStatusHelper.describeSaveDestination(selectedTags, tags, shareStatus)
     }
 
+    fun requestDismiss() {
+        if (saving) return
+        if (draft.isDirty) {
+            showDiscardConfirm = true
+        } else {
+            onDismiss()
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
+        onDismissRequest = { requestDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !saving,
+            dismissOnClickOutside = !draft.hasContent && !saving,
+        ),
         title = { Text("Save Paste") },
         text = {
             Column(
@@ -1558,7 +1578,7 @@ fun NewTextPasteDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
-                        text = it
+                        onTextChange(it)
                         saveError = null
                     },
                     label = { Text("Content") },
@@ -1569,7 +1589,7 @@ fun NewTextPasteDialog(
                 )
                 OutlinedTextField(
                     value = filename,
-                    onValueChange = { filename = it },
+                    onValueChange = { onFilenameChange(it) },
                     label = { Text("Filename (optional)") },
                     placeholder = { Text("e.g. notes.md or snippet.txt") },
                     singleLine = true,
@@ -1594,14 +1614,14 @@ fun NewTextPasteDialog(
                     enabled = !saving,
                     destination = destination,
                     onToggleTag = { tid ->
-                        selectedTags = TagTreeHelper.toggleTagRespectingTree(selectedTags, tid, tags)
+                        onSelectedTagsChange(TagTreeHelper.toggleTagRespectingTree(selectedTags, tid, tags))
                     },
                     onCreateTag = { name ->
                         scope.launch {
                             val created = onCreateTagSuspend(name)
                             if (created != null) {
                                 val updatedTags = if (tags.any { it.id == created.id }) tags else tags + created
-                                selectedTags = TagTreeHelper.toggleTagRespectingTree(selectedTags, created.id, updatedTags)
+                                onSelectedTagsChange(TagTreeHelper.toggleTagRespectingTree(selectedTags, created.id, updatedTags))
                             }
                         }
                     },
@@ -1632,9 +1652,32 @@ fun NewTextPasteDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !saving, onClick = { requestDismiss() }) { Text("Cancel") }
         },
     )
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("Discard unsaved paste?") },
+            text = { Text("You have unsaved text that will be lost.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = extColors.destructiveContainer,
+                        contentColor = extColors.onDestructive,
+                    ),
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDismiss()
+                    },
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) { Text("Keep Editing") }
+            },
+        )
+    }
 }
 
 @Composable

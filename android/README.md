@@ -25,7 +25,7 @@ Native Android app (Kotlin + Jetpack Compose) powered by Mahpastes's real Go P2P
 From the repository root:
 
 ```bash
-# 1. Build the embedded Go JNI shared libraries (arm64-v8a + x86_64)
+# 1. Build the embedded Go JNI shared library (arm64-v8a)
 make android-core
 
 # 2. Build the debug APK (android/app/build/outputs/apk/debug/app-debug.apk)

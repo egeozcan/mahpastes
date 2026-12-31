@@ -32,7 +32,7 @@ fi
 
 MIN_SDK="${ANDROID_MIN_SDK:-26}"
 OUT_BASE="$ROOT_DIR/android/app/src/main/jniLibs"
-ABIS="${ANDROID_ABIS:-arm64-v8a x86_64}"
+ABIS="${ANDROID_ABIS:-arm64-v8a}"
 
 cd "$ROOT_DIR"
 

@@ -16,9 +16,9 @@ Binaries:
   https://github.com/egeozcan/mahpastes/releases/download/v%v/mahpastes-android.apk
 
 Builds:
-  - versionName: 1.11.1
-    versionCode: 4
-    commit: v1.11.1
+  - versionName: 1.11.2
+    versionCode: 5
+    commit: v1.11.2
     subdir: android/app
     sudo:
       - apt-get update
@@ -51,5 +51,5 @@ AllowedAPKSigningKeys: e18a2b314d0c66ed33e257338881c5632e6ac1f475f1fcc0725c8a95f
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
-CurrentVersion: 1.11.1
-CurrentVersionCode: 4
+CurrentVersion: 1.11.2
+CurrentVersionCode: 5

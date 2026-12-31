@@ -62,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -359,8 +361,15 @@ fun TagSelectorSection(
 ) {
     var addingTag by remember { mutableStateOf(false) }
     var newTagName by remember { mutableStateOf("") }
+    val newTagFocusRequester = remember { FocusRequester() }
     val orderedNodes = remember(tags) { TagTreeHelper.buildTreeNodes(tags) }
     val hasSubtags = remember(orderedNodes) { orderedNodes.any { it.depth > 0 } }
+
+    LaunchedEffect(addingTag) {
+        if (addingTag) {
+            runCatching { newTagFocusRequester.requestFocus() }
+        }
+    }
 
     fun submitNewTag() {
         if (InviteLinkParser.isValidTagName(newTagName) && onCreateTag != null) {
@@ -408,7 +417,9 @@ fun TagSelectorSection(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submitNewTag() }),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(newTagFocusRequester),
                 )
                 Button(
                     enabled = InviteLinkParser.isValidTagName(newTagName),

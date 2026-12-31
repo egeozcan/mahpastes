@@ -1,10 +1,11 @@
-Mahpastes is an open-source, local-first clipboard and paste manager with encrypted peer-to-peer tag sync between Android and desktop (macOS, Windows, Linux).
+Mahpastes is an open-source, local-first clipboard and paste manager with optional encrypted peer-to-peer tag sync between Android and desktop (macOS, Windows, Linux).
 
 Features:
 - Save pastes from your clipboard, compose text/notes, import photos or files, or share directly into Mahpastes from any Android app.
 - Organize pastes with hierarchical tags and subtags (e.g. work/notes) and browse in a 2-column gallery or list view.
-- Two-way P2P tag sync powered by libp2p: keep clips, subtags, text edits, renames, and deletes synchronized across devices without any central cloud account.
-- One-way broadcast sharing and following.
-- Instant QR code pairing with Mahpastes desktop, with automatic local Wi-Fi (mDNS) discovery and WAN fallback.
-- Full-text search, inline text editor with conflict protection, and pinch-to-zoom image viewer.
+- Quick Settings tile, launcher shortcuts, and home screen widget for fast capture.
+- Completely offline until you enable sync or sharing: no network connections are made at launch unless an active sync, share, or follow is configured.
+- Optional two-way P2P tag sync and one-way broadcast sharing powered by libp2p: discovers nearby devices over local Wi-Fi (mDNS) and uses the public libp2p DHT network for cross-network (WAN) peer discovery, with no central account.
+- Instant QR code pairing with Mahpastes desktop.
+- Full-text search, inline text/Markdown editor with conflict protection, and inline image, PDF, audio, and video viewers.
 - 100% FOSS (MIT licensed) with zero Google Play Services, zero analytics, and zero tracking.

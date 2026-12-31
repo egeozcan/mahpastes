@@ -2,10 +2,13 @@ package mobilecore
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 
 	coreapp "go-clipboard/internal/app"
@@ -36,9 +39,11 @@ type Engine struct {
 	running bool
 	ctx     context.Context
 	cancel  context.CancelFunc
-	app     *coreapp.App
-	broker  *SSEBroker
-	result  StartResult
+	app       *coreapp.App
+	db        *sql.DB
+	sqliteTmp string
+	broker    *SSEBroker
+	result    StartResult
 }
 
 func NewEngine() *Engine {
@@ -67,9 +72,28 @@ func (e *Engine) Start(dataDir string) (StartResult, error) {
 		return StartResult{}, fmt.Errorf("create dataDir: %w", err)
 	}
 
+	// Ensure SQLite has a writable temporary directory inside dataDir.
+	// Android apps cannot write to /tmp or /var/tmp, and modernc.org/libc
+	// snapshots process env during init(); setting PRAGMA temp_store_directory
+	// directly configures SQLite's sqlite3_temp_directory even if SQLITE_TMPDIR
+	// wasn't set before libmahpastes.so loaded, preventing SQLITE_IOERR_GETTEMPPATH (6410)
+	// when deleting or vacuuming large synced blobs.
+	tmpDir := filepath.Join(absDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0755); err != nil {
+		return StartResult{}, fmt.Errorf("create tmpDir: %w", err)
+	}
+	if runtime.GOOS == "android" {
+		_ = os.Setenv("SQLITE_TMPDIR", tmpDir)
+		_ = os.Setenv("TMPDIR", tmpDir)
+	}
+
 	db, err := coreapp.InitDBAt(absDir)
 	if err != nil {
 		return StartResult{}, fmt.Errorf("init db: %w", err)
+	}
+	if err := setSQLiteTempDir(db, tmpDir); err != nil {
+		_ = db.Close()
+		return StartResult{}, fmt.Errorf("configure sqlite temp dir: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -134,6 +158,8 @@ func (e *Engine) Start(dataDir string) (StartResult, error) {
 	e.ctx = ctx
 	e.cancel = cancel
 	e.app = core
+	e.db = db
+	e.sqliteTmp = tmpDir
 	e.broker = broker
 	e.running = true
 	e.result = StartResult{
@@ -162,9 +188,13 @@ func (e *Engine) Stop() error {
 	ctx := e.ctx
 	cancel := e.cancel
 	core := e.app
+	db := e.db
+	tmpDir := e.sqliteTmp
 	broker := e.broker
 	e.running = false
 	e.app = nil
+	e.db = nil
+	e.sqliteTmp = ""
 	e.broker = nil
 	e.ctx = nil
 	e.cancel = nil
@@ -176,6 +206,9 @@ func (e *Engine) Stop() error {
 	}
 	if cancel != nil {
 		cancel()
+	}
+	if db != nil && tmpDir != "" {
+		clearSQLiteTempDirIfMatches(db, tmpDir)
 	}
 	if core != nil {
 		core.Shutdown(ctx)
@@ -198,6 +231,9 @@ func (e *Engine) NotifyNetworkChanged() {
 	if sm == nil {
 		return
 	}
+	if !sm.NetworkStarted() && !sm.HasActiveWork() {
+		return
+	}
 
 	sm.RefreshMDNS()
 
@@ -217,5 +253,27 @@ func (e *Engine) NotifyNetworkChanged() {
 				log.Printf("mobilecore: reconnect follow %d: %v", f.ID, err)
 			}
 		}
+	}
+}
+
+func quoteSQLiteString(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// setSQLiteTempDir configures SQLite's process-wide temp_store_directory pragma
+// to a writable path inside the app's data directory so large temp files never
+// fail with SQLITE_IOERR_GETTEMPPATH (6410) on Android.
+func setSQLiteTempDir(db *sql.DB, dir string) error {
+	_, err := db.Exec("PRAGMA temp_store_directory = " + quoteSQLiteString(dir))
+	return err
+}
+
+func clearSQLiteTempDirIfMatches(db *sql.DB, dir string) {
+	var current string
+	if err := db.QueryRow("PRAGMA temp_store_directory").Scan(&current); err != nil {
+		return
+	}
+	if current == dir {
+		_, _ = db.Exec("PRAGMA temp_store_directory = ''")
 	}
 }

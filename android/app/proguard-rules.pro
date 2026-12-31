@@ -16,6 +16,7 @@
 -keep class com.mahpastes.android.widget.MahpastesWidgetProvider { *; }
 -keep class com.mahpastes.android.widget.WidgetRefreshReceiver { *; }
 -keep class com.mahpastes.android.ui.share.ShareReceiveViewModel { *; }
+-keep class com.mahpastes.android.ui.MahpastesDraftViewModel { *; }
 
 # OkHttp optional platform / conscrypt / brotli references
 -dontwarn okhttp3.**

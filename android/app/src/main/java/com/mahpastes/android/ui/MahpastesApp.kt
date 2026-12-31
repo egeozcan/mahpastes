@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mahpastes.android.AppQuickAction
 import com.mahpastes.android.core.EngineRepository
 import com.mahpastes.android.core.EngineState
@@ -192,6 +193,7 @@ private fun MainShell(
     var pendingScannedInvite by remember { mutableStateOf<String?>(null) }
     var pendingOpenJoinManual by remember { mutableStateOf(false) }
     var pendingSyncTagId by remember { mutableStateOf<Long?>(null) }
+    val draftViewModel: MahpastesDraftViewModel = viewModel()
 
     // Hoisted single source of truth for ShareStatus across all tabs & detail views.
     var shareStatus by remember { mutableStateOf(ShareStatus()) }
@@ -212,6 +214,8 @@ private fun MainShell(
         when (action) {
             is AppQuickAction.ScanQr -> {
                 openClipId = null
+                draftViewModel.clearClipEdit()
+                draftViewModel.clearComposeDraft()
                 clipHasUnsavedEdits = false
                 pastesHasUnsavedWork = false
                 scannerOpen = true
@@ -220,14 +224,17 @@ private fun MainShell(
                 scannerOpen = false
                 activeTabName = TopTab.PASTES.name
                 if (openClipId != action.clipId) {
+                    draftViewModel.clearClipEdit()
                     clipHasUnsavedEdits = false
                 }
+                draftViewModel.clearComposeDraft()
                 pastesHasUnsavedWork = false
                 openClipId = action.clipId
             }
             is AppQuickAction.PasteClipboard, is AppQuickAction.NewNote -> {
                 scannerOpen = false
                 openClipId = null
+                draftViewModel.clearClipEdit()
                 clipHasUnsavedEdits = false
                 activeTabName = TopTab.PASTES.name
                 forwardedPastesAction = action
@@ -406,11 +413,14 @@ private fun MainShell(
                     refreshTick = clipsTick,
                     engine = engine,
                     shareStatus = shareStatus,
+                    draftViewModel = draftViewModel,
                     onBack = {
+                        draftViewModel.clearClipEdit(openClipId)
                         clipHasUnsavedEdits = false
                         openClipId = null
                     },
                     onOpenSync = {
+                        draftViewModel.clearClipEdit(openClipId)
                         clipHasUnsavedEdits = false
                         openClipId = null
                         activeTabName = TopTab.SYNC.name
@@ -427,6 +437,7 @@ private fun MainShell(
                         selectedTagId = selectedTagFilter,
                         onSelectTagId = { selectedTagFilter = it },
                         refreshTick = clipsTick,
+                        draftViewModel = draftViewModel,
                         pendingQuickAction = forwardedPastesAction,
                         onClearQuickAction = { forwardedPastesAction = null },
                         onUnsavedWorkChanged = { pastesHasUnsavedWork = it },

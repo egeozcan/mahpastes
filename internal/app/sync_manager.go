@@ -539,6 +539,7 @@ func (sm *SyncManager) StartSync(tagID int64) (SyncInfo, error) {
 
 	wall, ctr := clk.State()
 	g := sm.registerGroup(id, tagID, symkey, syncID, wall, ctr, false)
+	sm.parent.EnsureNetworkStarted()
 	if !sm.parent.spawnLoop(func() { sm.runGroupLoop(g) }) {
 		log.Printf("sync: manager stopping; new group %d gets no loop", g.id)
 	}
@@ -595,6 +596,7 @@ func (sm *SyncManager) TestSyncConnection(inviteString string) error {
 	if err != nil {
 		return err
 	}
+	sm.parent.EnsureNetworkStarted()
 	dctx, cancel := context.WithTimeout(sm.parent.ctx, 5*time.Second)
 	defer cancel()
 	var lastErr error
@@ -616,6 +618,7 @@ func (sm *SyncManager) JoinSync(inviteString, localTagName string) (SyncInfo, er
 	if err != nil {
 		return SyncInfo{}, err
 	}
+	sm.parent.EnsureNetworkStarted()
 	dctx, cancel := context.WithTimeout(sm.parent.ctx, 10*time.Second)
 	defer cancel()
 	var dialed bool
@@ -641,6 +644,7 @@ func (sm *SyncManager) JoinSyncWithoutDial(inviteString, localTagName string) (S
 	if err != nil {
 		return SyncInfo{}, err
 	}
+	sm.parent.EnsureNetworkStarted()
 	return sm.joinSyncCommit(seedPeers, symkey, syncID, localTagName)
 }
 
@@ -793,6 +797,7 @@ func (sm *SyncManager) ResumeSync(syncRowID int64) error {
 	g.peerBackoff = map[peer.ID]time.Time{}
 	g.peerStreak = map[peer.ID]int{}
 	g.mu.Unlock()
+	sm.parent.EnsureNetworkStarted()
 	g.kick()
 	sm.logInfo(syncRowID, "resumed two-way sync")
 	sm.emitSyncUpdated(syncRowID)
@@ -824,6 +829,7 @@ func (sm *SyncManager) ReconnectSync(syncRowID int64) error {
 	for _, s := range sessions {
 		_ = s.sendMsg(SyncRequestFullScanMsg{Kind: SyncKindRequestFullScan})
 	}
+	sm.parent.EnsureNetworkStarted()
 	g.kick()
 	sm.logInfo(syncRowID, "manual sync refresh requested")
 	return nil

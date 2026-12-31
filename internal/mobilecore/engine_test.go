@@ -9,6 +9,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -355,5 +357,68 @@ func TestEngineConcurrentStopStartAndNetworkChange(t *testing.T) {
 	}
 	if err := eng.Stop(); err != nil {
 		t.Fatalf("final Stop: %v", err)
+	}
+}
+
+func TestEngineLazyNetworkStartupAndSQLiteTempDir(t *testing.T) {
+	// Do NOT disable WAN bootstrap here: a fresh launch with zero shares/syncs
+	// must NOT bootstrap DHT or connect to any public peers at all.
+	dir := t.TempDir()
+	eng := NewEngine()
+	res, err := eng.Start(dir)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = eng.Stop() }()
+
+	sm := eng.app.ShareManager()
+	if sm == nil {
+		t.Fatalf("expected ShareManager")
+	}
+	if sm.NetworkStarted() {
+		t.Fatalf("expected libp2p network NOT to start on fresh launch with no syncs/shares")
+	}
+	if peers := sm.Host().Network().Peers(); len(peers) != 0 {
+		t.Fatalf("expected 0 connected peers on fresh launch, got %d", len(peers))
+	}
+	// Foregrounding / network-change callbacks with no active syncs must stay offline.
+	eng.NotifyNetworkChanged()
+	if sm.NetworkStarted() {
+		t.Fatalf("expected NotifyNetworkChanged with no active work to keep network idle")
+	}
+
+	// Verify SQLite temp_store_directory points to <dataDir>/tmp and handles temp tables + VACUUM.
+	expectedTmp := filepath.Join(res.DataDir, "tmp")
+	if info, err := os.Stat(expectedTmp); err != nil || !info.IsDir() {
+		t.Fatalf("expected sqlite tmp dir %q to exist: %v", expectedTmp, err)
+	}
+	var actualTmp string
+	if err := eng.db.QueryRow("PRAGMA temp_store_directory").Scan(&actualTmp); err != nil {
+		t.Fatalf("PRAGMA temp_store_directory: %v", err)
+	}
+	if actualTmp != expectedTmp {
+		t.Fatalf("expected temp_store_directory=%q, got %q", expectedTmp, actualTmp)
+	}
+	if _, err := eng.db.Exec("CREATE TEMP TABLE tmp_check (payload BLOB); INSERT INTO tmp_check VALUES (zeroblob(1024*1024)); DELETE FROM tmp_check; DROP TABLE tmp_check; VACUUM;"); err != nil {
+		t.Fatalf("sqlite temp table + VACUUM failed: %v", err)
+	}
+
+	// Now create a tag and start a two-way sync -> network starts lazily.
+	t.Setenv("MAHPASTES_SHARE_DISABLE_WAN_BOOTSTRAP", "1")
+	resp, data := apiReq(t, res, http.MethodPost, "/api/v1/tags", bytes.NewBufferString(`{"name":"lazy-sync"}`), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create tag: %d %s", resp.StatusCode, string(data))
+	}
+	var tag struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(data, &tag)
+
+	resp, data = apiReq(t, res, http.MethodPost, "/api/v1/sync/start", bytes.NewBufferString(fmt.Sprintf(`{"tag_id":%d}`, tag.ID)), "application/json")
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("start sync: %d %s", resp.StatusCode, string(data))
+	}
+	if !sm.NetworkStarted() {
+		t.Fatalf("expected libp2p network to start lazily once a sync is created")
 	}
 }

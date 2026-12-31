@@ -1,0 +1,5 @@
+Mahpastes 1.11.2:
+- Stay completely offline at launch until a sync, share, or follow is active (lazy libp2p/DHT & mDNS startup)
+- Fix SQLite disk I/O error (6410) when deleting large synced files by configuring a writable SQLite temp directory
+- Ship arm64-v8a only to avoid Android x86_64 seccomp SIGSYS crash in modernc.org/libc and halve APK size (~16 MB)
+- Preserve compose & edit drafts across screen rotation, guard outside-tap dismiss when non-empty, and autofocus New tag field

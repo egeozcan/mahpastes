@@ -2,6 +2,7 @@ package com.mahpastes.android.core
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.system.Os
 import android.util.Log
 import coil3.ImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -90,6 +91,17 @@ class EngineRepository(private val appContext: Context) {
                 _state.value = EngineState.Starting
                 try {
                     val dataDir = File(appContext.filesDir, "mahpastes-data").apply { mkdirs() }
+                    // Set SQLITE_TMPDIR/TMPDIR BEFORE touching NativeBridge (which loads
+                    // libmahpastes.so and triggers modernc.org/libc's one-time env snapshot)
+                    // so SQLite never fails with SQLITE_IOERR_GETTEMPPATH (6410) on Android
+                    // when deleting or vacuuming large synced files.
+                    val sqliteTmpDir = File(appContext.cacheDir, "sqlite-tmp").apply { mkdirs() }
+                    runCatching {
+                        Os.setenv("SQLITE_TMPDIR", sqliteTmpDir.absolutePath, true)
+                        Os.setenv("TMPDIR", sqliteTmpDir.absolutePath, true)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed to set SQLITE_TMPDIR/TMPDIR", err)
+                    }
                     val res = NativeBridge.start(dataDir.absolutePath)
                     if (!res.error.isNullOrBlank() || res.port <= 0 || res.token.isBlank()) {
                         _state.value = EngineState.Failed(res.error ?: "Failed to start Mahpastes engine")

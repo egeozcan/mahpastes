@@ -114,6 +114,7 @@ import com.mahpastes.android.data.FormatUtils
 import com.mahpastes.android.data.ShareStatus
 import com.mahpastes.android.data.SyncStatusHelper
 import com.mahpastes.android.data.Tag
+import com.mahpastes.android.ui.MahpastesDraftViewModel
 import com.mahpastes.android.ui.components.SnackbarController
 import com.mahpastes.android.ui.components.TagPill
 import com.mahpastes.android.ui.components.TagSelectorSection
@@ -128,6 +129,7 @@ fun ClipDetailScreen(
     refreshTick: Int,
     engine: RunningEngine,
     shareStatus: ShareStatus,
+    draftViewModel: MahpastesDraftViewModel,
     onBack: () -> Unit,
     onOpenSync: () -> Unit,
     onUnsavedEditsChanged: (Boolean) -> Unit = {},
@@ -146,13 +148,14 @@ fun ClipDetailScreen(
     var allTags by remember(clipId) { mutableStateOf<List<Tag>>(emptyList()) }
     var loading by remember(clipId) { mutableStateOf(true) }
 
-    // Keep draft state strictly in memory (never in rememberSaveable / Binder bundle)
-    // so large text clips (up to 16 MiB) never throw TransactionTooLargeException.
-    var editingText by remember(clipId) { mutableStateOf(false) }
+    // Keep draft state in MahpastesDraftViewModel (in memory, never in Binder Bundle)
+    // so screen rotation preserves arbitrarily large edits without TransactionTooLargeException.
+    val activeEdit = draftViewModel.clipEditDraft?.takeIf { it.clipId == clipId }
+    val editingText = activeEdit != null
     var savingText by remember(clipId) { mutableStateOf(false) }
-    var draftText by remember(clipId) { mutableStateOf("") }
-    var editBaselineHash by remember(clipId) { mutableStateOf("") }
-    var remoteChangedWhileEditing by remember(clipId) { mutableStateOf(false) }
+    val draftText = activeEdit?.draftText.orEmpty()
+    val editBaselineHash = activeEdit?.baselineHash.orEmpty()
+    val remoteChangedWhileEditing = activeEdit?.remoteChangedWhileEditing == true
     var showConflictDialog by remember(clipId) { mutableStateOf(false) }
     var showDiscardConfirm by remember(clipId) { mutableStateOf(false) }
     var showRenameDialog by remember(clipId) { mutableStateOf(false) }
@@ -191,7 +194,7 @@ fun ClipDetailScreen(
                         latestRemoteText = res
                         val effectiveHash = res.contentHash.ifBlank { loadedClip.contentHash }
                         if (editingText && editBaselineHash.isNotBlank() && effectiveHash != editBaselineHash) {
-                            remoteChangedWhileEditing = true
+                            draftViewModel.markClipRemoteChanged(clipId)
                         }
                     }
                     .onFailure { err ->
@@ -266,7 +269,7 @@ fun ClipDetailScreen(
         }
     }
 
-    val hasUnsavedDraft = editingText && draftText != (latestRemoteText?.text ?: "")
+    val hasUnsavedDraft = editingText && (latestRemoteText == null || draftText != latestRemoteText?.text)
 
     LaunchedEffect(hasUnsavedDraft) {
         onUnsavedEditsChanged(hasUnsavedDraft)
@@ -279,10 +282,7 @@ fun ClipDetailScreen(
         if (hasUnsavedDraft) {
             showDiscardConfirm = true
         } else {
-            editingText = false
-            draftText = ""
-            editBaselineHash = ""
-            remoteChangedWhileEditing = false
+            draftViewModel.clearClipEdit(clipId)
         }
     }
 
@@ -314,10 +314,7 @@ fun ClipDetailScreen(
                         expectedContentHash = editBaselineHash.ifBlank { null },
                     )
                 }.onSuccess {
-                    editingText = false
-                    draftText = ""
-                    editBaselineHash = ""
-                    remoteChangedWhileEditing = false
+                    draftViewModel.clearClipEdit(clipId)
                     snackbar.show("Saved changes")
                     onDataChanged(RefreshScope.CLIPS)
                     reload()
@@ -649,10 +646,11 @@ fun ClipDetailScreen(
                             enabled = canEditText,
                             onClick = {
                                 if (loadedText != null && loadedText.isEditable) {
-                                    draftText = loadedText.text
-                                    editBaselineHash = loadedText.contentHash.ifBlank { current.contentHash }
-                                    remoteChangedWhileEditing = false
-                                    editingText = true
+                                    draftViewModel.startClipEdit(
+                                        clipId = clipId,
+                                        initialText = loadedText.text,
+                                        baselineHash = loadedText.contentHash.ifBlank { current.contentHash },
+                                    )
                                 }
                             },
                         ) {
@@ -776,7 +774,7 @@ fun ClipDetailScreen(
                         editingText -> {
                             OutlinedTextField(
                                 value = draftText,
-                                onValueChange = { draftText = it },
+                                onValueChange = { draftViewModel.updateClipDraftText(clipId, it) },
                                 minLines = 10,
                                 maxLines = 24,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -1066,10 +1064,7 @@ fun ClipDetailScreen(
                     ),
                     onClick = {
                         showDiscardConfirm = false
-                        editingText = false
-                        draftText = ""
-                        editBaselineHash = ""
-                        remoteChangedWhileEditing = false
+                        draftViewModel.clearClipEdit(clipId)
                     },
                 ) { Text("Discard") }
             },
@@ -1157,19 +1152,13 @@ fun ClipDetailScreen(
                                         snackbar.show("Identical text already exists as clip #${res.clip.id}; draft kept open")
                                     }
                                     res.taggingErrors.isNotEmpty() -> {
-                                        editingText = false
-                                        draftText = ""
-                                        editBaselineHash = ""
-                                        remoteChangedWhileEditing = false
+                                        draftViewModel.clearClipEdit(clipId)
                                         snackbar.show("Saved copy #${res.clip.id}, but tagging failed: ${res.taggingErrors.joinToString("; ")}")
                                         onDataChanged(RefreshScope.ALL)
                                         reload()
                                     }
                                     else -> {
-                                        editingText = false
-                                        draftText = ""
-                                        editBaselineHash = ""
-                                        remoteChangedWhileEditing = false
+                                        draftViewModel.clearClipEdit(clipId)
                                         snackbar.show("Saved your edits as a new copy")
                                         onDataChanged(RefreshScope.ALL)
                                         reload()
@@ -1186,10 +1175,7 @@ fun ClipDetailScreen(
                 TextButton(
                     onClick = {
                         showConflictDialog = false
-                        editingText = false
-                        draftText = ""
-                        editBaselineHash = ""
-                        remoteChangedWhileEditing = false
+                        draftViewModel.clearClipEdit(clipId)
                         scope.launch { reload() }
                     },
                 ) { Text("Reload Latest") }
