@@ -1,0 +1,5 @@
+Mahpastes 1.11.0:
+- Translucent Share sheet overlay with recent tags quick picks
+- Quick Settings tile, launcher shortcuts, and home screen widget
+- Inline Markdown preview, PDF viewer, audio/video playback, and Save to device
+- Enable R8 minification & resource shrinking and signed reproducible release APKs

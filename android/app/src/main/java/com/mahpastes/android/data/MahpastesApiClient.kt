@@ -1,11 +1,14 @@
 package com.mahpastes.android.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -14,10 +17,13 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class ApiException(val statusCode: Int, message: String) : IOException(message)
 
@@ -81,6 +87,60 @@ class MahpastesApiClient(
         }
         val req = Request.Builder().url(urlBuilder.build()).get().build()
         executeJson(req)
+    }
+
+    /**
+     * Short-timeout, cooperatively cancellable clip listing for time-bounded callers
+     * such as Android AppWidget broadcast updates.
+     */
+    suspend fun listClipsBounded(
+        archived: Boolean = false,
+        limit: Int = 4,
+        offset: Int = 0,
+        callTimeoutMs: Long = 3_000L,
+    ): ClipListResponse {
+        val url = "$baseUrl/api/v1/clips".toHttpUrl().newBuilder()
+            .addQueryParameter("sort", "created_at")
+            .addQueryParameter("dir", "desc")
+            .addQueryParameter("archived", archived.toString())
+            .addQueryParameter("limit", limit.toString())
+            .addQueryParameter("offset", offset.toString())
+            .build()
+        val req = Request.Builder().url(url).get().build()
+        val boundedClient = httpClient.newBuilder()
+            .connectTimeout(minOf(callTimeoutMs, 2_000L), TimeUnit.MILLISECONDS)
+            .readTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+        return suspendCancellableCoroutine { cont ->
+            val call = boundedClient.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        val raw = runCatching { resp.body?.string().orEmpty() }.getOrElse { err ->
+                            if (cont.isActive) cont.resumeWithException(err)
+                            return
+                        }
+                        if (!resp.isSuccessful) {
+                            if (cont.isActive) cont.resumeWithException(parseError(resp.code, raw))
+                            return
+                        }
+                        val parsed = runCatching { json.decodeFromString<ClipListResponse>(raw) }
+                        if (cont.isActive) {
+                            parsed.fold(
+                                onSuccess = { cont.resume(it) },
+                                onFailure = { cont.resumeWithException(it) },
+                            )
+                        }
+                    }
+                }
+            })
+        }
     }
 
     suspend fun getClip(id: Long): Clip = withContext(Dispatchers.IO) {
@@ -220,6 +280,7 @@ class MahpastesApiClient(
 
         val applied = mutableListOf<Long>()
         val skipped = mutableListOf<Long>()
+        val failedTagIds = mutableListOf<Long>()
         val errors = mutableListOf<String>()
 
         for (tid in normalizedTags) {
@@ -235,9 +296,12 @@ class MahpastesApiClient(
             try {
                 addTagToClip(uploadedClip.id, tid)
                 applied.add(tid)
-            } catch (e: ApiException) {
+            } catch (e: IOException) {
+                // Keep the already-created clip committed even if tagging hits a transient
+                // IOException or ApiException, so callers retry only the missing tags.
+                failedTagIds.add(tid)
                 val label = knownById[tid]?.name ?: "#$tid"
-                errors.add("Tag $label: ${e.message}")
+                errors.add("Tag $label: ${e.message ?: "network error"}")
             }
         }
 
@@ -251,6 +315,7 @@ class MahpastesApiClient(
             created = created,
             appliedTagIds = applied,
             skippedTagIds = skipped,
+            failedTagIds = failedTagIds,
             taggingErrors = errors,
         )
     }

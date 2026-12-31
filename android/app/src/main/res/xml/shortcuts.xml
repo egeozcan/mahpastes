@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="paste_clipboard"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_paste"
+        android:shortcutShortLabel="@string/shortcut_paste_short"
+        android:shortcutLongLabel="@string/shortcut_paste_long">
+        <intent
+            android:action="com.mahpastes.android.ACTION_PASTE_CLIPBOARD"
+            android:targetPackage="com.mahpastes.android"
+            android:targetClass="com.mahpastes.android.QuickActionTrampolineActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="new_note"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_note"
+        android:shortcutShortLabel="@string/shortcut_note_short"
+        android:shortcutLongLabel="@string/shortcut_note_long">
+        <intent
+            android:action="com.mahpastes.android.ACTION_NEW_NOTE"
+            android:targetPackage="com.mahpastes.android"
+            android:targetClass="com.mahpastes.android.QuickActionTrampolineActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="scan_qr"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_qr"
+        android:shortcutShortLabel="@string/shortcut_qr_short"
+        android:shortcutLongLabel="@string/shortcut_qr_long">
+        <intent
+            android:action="com.mahpastes.android.ACTION_SCAN_QR"
+            android:targetPackage="com.mahpastes.android"
+            android:targetClass="com.mahpastes.android.QuickActionTrampolineActivity" />
+    </shortcut>
+</shortcuts>

@@ -33,8 +33,38 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
 
-            <!-- Accept shared text, links, images, and files from other Android apps -->
+        <!-- Dedicated no-UI trampoline for static launcher shortcuts so CLEAR_TASK never destroys MainActivity -->
+        <activity
+            android:name=".QuickActionTrampolineActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- Non-exported internal trampoline for widget PendingIntents (survives process death securely) -->
+        <activity
+            android:name=".InternalQuickActionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- Dedicated translucent overlay for system Share sheet (keeps user in calling app) -->
+        <activity
+            android:name=".ShareReceiveActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/share_activity_label"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Mahpastes.Translucent"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -61,6 +91,36 @@
             android:name=".core.SyncForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Quick Settings tile for one-tap clipboard capture -->
+        <service
+            android:name=".quick.MahpastesQuickPasteTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_paste"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Home Screen Widget (system APPWIDGET_UPDATE only) -->
+        <receiver
+            android:name=".widget.MahpastesWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_mahpastes_info" />
+        </receiver>
+
+        <!-- Non-exported internal receiver for the widget's Refresh button -->
+        <receiver
+            android:name=".widget.WidgetRefreshReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

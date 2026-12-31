@@ -63,6 +63,13 @@ jobs:
               missing=1
             fi
           done
+          if [[ ! -f mahpastes-android.apk && ! -f mahpastes-android-unsigned.apk ]]; then
+            echo "::error::Missing Android release asset (mahpastes-android.apk or mahpastes-android-unsigned.apk)"
+            missing=1
+          elif [[ -f mahpastes-android.apk && -f mahpastes-android-unsigned.apk ]]; then
+            echo "::error::Both signed and unsigned Android APKs are present in dist/"
+            missing=1
+          fi
           ((missing == 0))
           # Bare names, so `sha256sum -c SHA256SUMS` works in a download folder.
           sha256sum -- * > SHA256SUMS
@@ -93,10 +100,35 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # If release was pre-created (e.g., with curated notes), just upload assets
+      # If release was pre-created (e.g., with curated notes), prevent signed->unsigned
+      # downgrades, upload first, then remove confirmed conflicting APK assets cleanly.
       - name: Upload assets to existing release
         if: github.ref_type == 'tag' && steps.check_release.outputs.exists == 'true'
-        run: gh release upload "$TAG" dist/* --clobber
+        run: |
+          set -euo pipefail
+          existing_assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          has_signed=0
+          has_unsigned=0
+          if printf '%s\n' "$existing_assets" | grep -qx 'mahpastes-android.apk'; then has_signed=1; fi
+          if printf '%s\n' "$existing_assets" | grep -qx 'mahpastes-android-unsigned.apk'; then has_unsigned=1; fi
+
+          if [[ -f dist/mahpastes-android-unsigned.apk && "$has_signed" -eq 1 ]]; then
+            echo "::error::Refusing to replace existing signed mahpastes-android.apk with an unsigned APK."
+            exit 1
+          fi
+
+          gh release upload "$TAG" dist/* --clobber
+
+          if [[ -f dist/mahpastes-android.apk && "$has_unsigned" -eq 1 ]]; then
+            gh release delete-asset "$TAG" mahpastes-android-unsigned.apk --yes
+          fi
+
+          final_assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          apk_count="$(printf '%s\n' "$final_assets" | grep -cE '^mahpastes-android(-unsigned)?\.apk$' || true)"
+          if [[ "$apk_count" -ne 1 ]]; then
+            echo "::error::Expected exactly 1 Android APK asset on release $TAG, found $apk_count."
+            exit 1
+          fi
 
       # If no release exists yet, create one with auto-generated notes
       - name: Create release with assets

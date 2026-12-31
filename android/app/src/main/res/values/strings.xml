@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Mahpastes</string>
+    <string name="share_activity_label">Save to Mahpastes</string>
+    <string name="qs_tile_label">Paste to Mahpastes</string>
+    <string name="shortcut_paste_short">Paste clipboard</string>
+    <string name="shortcut_paste_long">Save clipboard to Mahpastes</string>
+    <string name="shortcut_note_short">New note</string>
+    <string name="shortcut_note_long">Compose a new text paste</string>
+    <string name="shortcut_qr_short">Scan QR</string>
+    <string name="shortcut_qr_long">Scan QR code to sync tag</string>
+    <string name="widget_description">Quickly paste from clipboard and open recent Mahpastes clips</string>
 </resources>

@@ -30,11 +30,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -54,6 +58,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -97,6 +103,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.mahpastes.android.core.AndroidContentHelper
+import com.mahpastes.android.core.RecentTagStore
 import com.mahpastes.android.core.RefreshScope
 import com.mahpastes.android.core.RunningEngine
 import com.mahpastes.android.core.runCatchingNonCancellation
@@ -112,6 +119,7 @@ import com.mahpastes.android.ui.components.TagPill
 import com.mahpastes.android.ui.components.TagSelectorSection
 import com.mahpastes.android.ui.theme.MahpastesThemeTokens
 import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -122,6 +130,7 @@ fun ClipDetailScreen(
     shareStatus: ShareStatus,
     onBack: () -> Unit,
     onOpenSync: () -> Unit,
+    onUnsavedEditsChanged: (Boolean) -> Unit = {},
     snackbar: SnackbarController,
     onDataChanged: (RefreshScope) -> Unit,
 ) {
@@ -151,6 +160,12 @@ fun ClipDetailScreen(
     var showTagSheet by remember(clipId) { mutableStateOf(false) }
     var showImageLightbox by remember(clipId) { mutableStateOf(false) }
     var overflowOpen by remember(clipId) { mutableStateOf(false) }
+    var markdownPreviewMode by remember(clipId) { mutableStateOf(true) }
+    var stagedMediaFile by remember(clipId) { mutableStateOf<File?>(null) }
+    var stagedMediaHash by remember(clipId) { mutableStateOf("") }
+    var mediaLoading by remember(clipId) { mutableStateOf(false) }
+    var mediaLoadError by remember(clipId) { mutableStateOf<String?>(null) }
+    var savingToDevice by remember(clipId) { mutableStateOf(false) }
 
     val syncedTagIds = remember(allTags, shareStatus) {
         SyncStatusHelper.activeSyncedTagIds(allTags, shareStatus)
@@ -193,7 +208,72 @@ fun ClipDetailScreen(
         reload()
     }
 
+    LaunchedEffect(clip?.id, clip?.contentHash, clip?.isPdf, clip?.isAudio, clip?.isVideo) {
+        val current = clip ?: return@LaunchedEffect
+        if (!current.isPdf && !current.isAudio && !current.isVideo) return@LaunchedEffect
+        val key = current.contentHash.ifBlank { "${current.id}_${current.size}" }
+        if (stagedMediaFile != null && stagedMediaFile!!.exists() && stagedMediaHash == key) return@LaunchedEffect
+        mediaLoading = true
+        mediaLoadError = null
+        runCatchingNonCancellation {
+            AndroidContentHelper.downloadToSharedCache(context, engine.api, current.id, current.displayName)
+        }.onSuccess { file ->
+            stagedMediaFile = file
+            stagedMediaHash = key
+        }.onFailure { err ->
+            mediaLoadError = err.message ?: "Could not load media file"
+        }
+        mediaLoading = false
+    }
+
+    fun openExternally(current: Clip) {
+        scope.launch {
+            runCatchingNonCancellation {
+                AndroidContentHelper.openClipExternally(
+                    context = context,
+                    api = engine.api,
+                    clipId = current.id,
+                    filename = current.displayName,
+                    contentType = current.contentType,
+                )
+            }.onFailure { err ->
+                snackbar.show(err.message ?: "Could not open file")
+            }
+        }
+    }
+
+    fun saveToDevice(current: Clip) {
+        if (savingToDevice) return
+        savingToDevice = true
+        scope.launch {
+            try {
+                runCatchingNonCancellation {
+                    AndroidContentHelper.saveClipToDevice(
+                        context = context,
+                        api = engine.api,
+                        clipId = current.id,
+                        filename = current.displayName,
+                        contentType = current.contentType,
+                    )
+                }.onSuccess { destination ->
+                    snackbar.show("Saved to $destination")
+                }.onFailure { err ->
+                    snackbar.show("Save failed: ${err.message}")
+                }
+            } finally {
+                savingToDevice = false
+            }
+        }
+    }
+
     val hasUnsavedDraft = editingText && draftText != (latestRemoteText?.text ?: "")
+
+    LaunchedEffect(hasUnsavedDraft) {
+        onUnsavedEditsChanged(hasUnsavedDraft)
+    }
+    DisposableEffect(clipId) {
+        onDispose { onUnsavedEditsChanged(false) }
+    }
 
     fun exitEditOrConfirm() {
         if (hasUnsavedDraft) {
@@ -344,6 +424,24 @@ fun ClipDetailScreen(
                                 expanded = overflowOpen,
                                 onDismissRequest = { overflowOpen = false },
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Open with…") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        openExternally(current)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (savingToDevice) "Saving…" else "Save to device") },
+                                    leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
+                                    enabled = !savingToDevice,
+                                    onClick = {
+                                        overflowOpen = false
+                                        saveToDevice(current)
+                                    },
+                                )
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Rename file") },
                                     leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
@@ -562,6 +660,20 @@ fun ClipDetailScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Edit")
                         }
+                    } else {
+                        OutlinedButton(onClick = { openExternally(current) }) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open")
+                        }
+                        OutlinedButton(
+                            enabled = !savingToDevice,
+                            onClick = { saveToDevice(current) },
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (savingToDevice) "Saving…" else "Save")
+                        }
                     }
 
                     OutlinedButton(onClick = { toggleArchive(current) }) {
@@ -730,25 +842,114 @@ fun ClipDetailScreen(
                             }
                         }
                         else -> {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (current.isCodeLike) extColors.codeSurface else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                SelectionContainer {
-                                    Text(
-                                        text = loadedText.text.ifEmpty { "(empty paste)" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (loadedText.text.isEmpty()) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
+                            if (current.isMarkdown) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    FilterChip(
+                                        selected = markdownPreviewMode,
+                                        onClick = { markdownPreviewMode = true },
+                                        label = { Text("Preview") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                                         },
-                                        fontFamily = if (current.isCodeLike) FontFamily.Monospace else FontFamily.Default,
-                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                    FilterChip(
+                                        selected = !markdownPreviewMode,
+                                        onClick = { markdownPreviewMode = false },
+                                        label = { Text("Raw") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
                                     )
                                 }
+                            }
+
+                            if (current.isMarkdown && markdownPreviewMode) {
+                                MarkdownPreview(markdown = loadedText.text)
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (current.isCodeLike) extColors.codeSurface else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = loadedText.text.ifEmpty { "(empty paste)" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (loadedText.text.isEmpty()) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            fontFamily = if (current.isCodeLike) FontFamily.Monospace else FontFamily.Default,
+                                            modifier = Modifier.padding(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                current.isPdf || current.isAudio || current.isVideo -> {
+                    when {
+                        mediaLoading -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(16.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .semantics { contentDescription = "Loading media preview" },
+                                    )
+                                    Text("Loading media preview…", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                        mediaLoadError != null -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(16.dp),
+                                ) {
+                                    Text(
+                                        text = "Could not preview media: $mediaLoadError",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    OutlinedButton(onClick = { openExternally(current) }) {
+                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Open with another app")
+                                    }
+                                }
+                            }
+                        }
+                        stagedMediaFile != null -> {
+                            val file = stagedMediaFile!!
+                            when {
+                                current.isPdf -> PdfClipViewer(
+                                    file = file,
+                                    onOpenExternally = { openExternally(current) },
+                                )
+                                current.isAudio -> AudioClipPlayer(
+                                    file = file,
+                                    filename = current.displayName,
+                                )
+                                else -> VideoClipPlayer(file = file)
                             }
                         }
                     }
@@ -757,13 +958,23 @@ fun ClipDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = "Binary file (${current.contentType}, ${FormatUtils.formatFileSize(current.size)}). Use Copy or Share to open in another app.",
-                            style = MaterialTheme.typography.bodyMedium,
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(16.dp),
-                        )
+                        ) {
+                            Text(
+                                text = "${current.displayName} (${current.contentType}, ${FormatUtils.formatFileSize(current.size)})",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "Preview isn't available for this file type. Open it in another app or save it to your device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -802,6 +1013,7 @@ fun ClipDetailScreen(
                                     engine.api.removeTagFromClip(current.id, tagId)
                                 } else {
                                     engine.api.addTagToClip(current.id, tagId)
+                                    RecentTagStore.recordUsedTags(context, listOf(tagId))
                                 }
                             }.onSuccess {
                                 onDataChanged(RefreshScope.ALL)

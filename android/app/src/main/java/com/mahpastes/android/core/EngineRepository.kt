@@ -6,6 +6,7 @@ import android.util.Log
 import coil3.ImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.mahpastes.android.data.MahpastesApiClient
+import com.mahpastes.android.widget.MahpastesWidgetProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,10 +19,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -72,6 +75,8 @@ class EngineRepository(private val appContext: Context) {
     @Volatile
     private var sseClient: OkHttpClient? = null
     @Volatile
+    private var widgetRefreshJob: Job? = null
+    @Volatile
     private var lastKnownActiveWork: Boolean? = null
 
     private var pairingRefCount = 0
@@ -79,6 +84,7 @@ class EngineRepository(private val appContext: Context) {
 
     fun ensureStarted() {
         scope.launch {
+            var startedSuccessfully = false
             startMutex.withLock {
                 if (_state.value is EngineState.Running) return@withLock
                 _state.value = EngineState.Starting
@@ -109,16 +115,52 @@ class EngineRepository(private val appContext: Context) {
                     _state.value = EngineState.Running(running)
                     startSseLoopLocked(baseUrl, res.token)
                     reconcileBackgroundService(api)
+                    startedSuccessfully = true
                 } catch (t: Throwable) {
                     Log.e(TAG, "Engine start failed", t)
                     _state.value = EngineState.Failed(t.message ?: t.javaClass.simpleName)
+                    return@withLock
                 }
             }
+            // Schedule widget refresh ONLY after a successful transition into Running,
+            // preventing a persistent startup failure from creating a refresh/retry loop.
+            if (startedSuccessfully) {
+                scheduleWidgetRefresh()
+            }
+        }
+    }
+
+    suspend fun awaitRunningEngine(
+        timeoutMs: Long = 5_000L,
+        retryOnFailure: Boolean = false,
+    ): RunningEngine? {
+        when (val current = _state.value) {
+            is EngineState.Running -> return current.engine
+            is EngineState.Failed -> {
+                if (!retryOnFailure) return null
+                ensureStarted()
+            }
+            is EngineState.Starting -> ensureStarted()
+        }
+        val settled = withTimeoutOrNull(timeoutMs) {
+            _state.first { it !is EngineState.Starting }
+        }
+        return (settled as? EngineState.Running)?.engine
+    }
+
+    private fun scheduleWidgetRefresh() {
+        widgetRefreshJob?.cancel()
+        widgetRefreshJob = scope.launch {
+            delay(300)
+            MahpastesWidgetProvider.requestUpdate(appContext)
         }
     }
 
     fun emitLocalRefresh(refreshScope: RefreshScope) {
         _events.tryEmit(refreshScope)
+        if (refreshScope == RefreshScope.CLIPS || refreshScope == RefreshScope.ALL) {
+            scheduleWidgetRefresh()
+        }
         if (refreshScope == RefreshScope.SYNC || refreshScope == RefreshScope.ALL) {
             val running = (_state.value as? EngineState.Running)?.engine ?: return
             scope.launch { reconcileBackgroundService(running.api) }
@@ -273,6 +315,9 @@ class EngineRepository(private val appContext: Context) {
                         }
                         if (scopeToEmit != null) {
                             _events.tryEmit(scopeToEmit)
+                            if (scopeToEmit == RefreshScope.CLIPS || scopeToEmit == RefreshScope.ALL) {
+                                scheduleWidgetRefresh()
+                            }
                             if (scopeToEmit == RefreshScope.SYNC || scopeToEmit == RefreshScope.ALL) {
                                 val running = (_state.value as? EngineState.Running)?.engine
                                 if (running != null) {

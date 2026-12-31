@@ -59,7 +59,7 @@ endif
 LDFLAGS := -X go-clipboard/internal/buildinfo.Version=$(VERSION) -X go-clipboard/internal/buildinfo.Commit=$(COMMIT)
 export MAHPASTES_LDFLAGS := $(LDFLAGS)
 
-.PHONY: dev build clean install install-bundle install-ready-bundle stop-installed-app stop-file-provider-extension uninstall bindings mp mp-install mp-uninstall mp-docs mp-cross mahpastesd mahpastesd-cross mahpastesd-install android-core android-apk android-test test screenshots
+.PHONY: dev build clean install install-bundle install-ready-bundle stop-installed-app stop-file-provider-extension uninstall bindings mp mp-install mp-uninstall mp-docs mp-cross mahpastesd mahpastesd-cross mahpastesd-install android-core android-apk android-release android-test test screenshots
 
 ## Development
 
@@ -323,6 +323,9 @@ android-core: ## Build embedded Go JNI libraries (libmahpastes.so) for Android
 
 android-apk: android-core ## Build Android debug APK (requires JDK 17/21 and Android SDK)
 	cd android && ./gradlew assembleDebug
+
+android-release: android-core ## Build minified Android release APK (set ANDROID_KEYSTORE_* env vars to sign)
+	cd android && ./gradlew assembleRelease
 
 android-test: ## Run Android JVM unit tests
 	cd android && ./gradlew testDebugUnitTest

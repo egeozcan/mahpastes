@@ -41,6 +41,15 @@ data class Clip(
     val isAudio: Boolean
         get() = contentType.startsWith("audio/", ignoreCase = true)
 
+    val isPdf: Boolean
+        get() = contentType.equals("application/pdf", ignoreCase = true) ||
+            filename.endsWith(".pdf", ignoreCase = true)
+
+    val isMarkdown: Boolean
+        get() = contentType.contains("markdown", ignoreCase = true) ||
+            filename.endsWith(".md", ignoreCase = true) ||
+            filename.endsWith(".markdown", ignoreCase = true)
+
     val isCodeLike: Boolean
         get() {
             val ct = contentType.lowercase()
@@ -133,6 +142,7 @@ data class UploadClipResult(
     val created: Boolean,
     val appliedTagIds: List<Long> = emptyList(),
     val skippedTagIds: List<Long> = emptyList(),
+    val failedTagIds: List<Long> = emptyList(),
     val taggingErrors: List<String> = emptyList(),
 )
 

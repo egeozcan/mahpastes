@@ -260,3 +260,88 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+
+  android:
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ANDROID_NDK_VERSION: '27.2.12479018'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK platform and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: Stamp version into Android Gradle config
+        env:
+          MAHPASTES_VERSION: ${{ needs.meta.outputs.version }}
+        run: bash scripts/version.sh --stamp
+      - name: Build embedded Go JNI libraries
+        run: bash scripts/android/build-go-core.sh
+      - name: Run Android unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Build Android release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SIGNED=0
+          KEYSTORE_FILE=""
+          cleanup() {
+            if [[ -n "$KEYSTORE_FILE" ]]; then
+              rm -f "$KEYSTORE_FILE"
+            fi
+          }
+          trap cleanup EXIT
+          signing_vars_set=0
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -n "${!var:-}" ]]; then
+              signing_vars_set=$((signing_vars_set + 1))
+            fi
+          done
+          if [[ "$signing_vars_set" -eq 4 ]]; then
+            KEYSTORE_FILE="$(mktemp "$RUNNER_TEMP/mahpastes-release-XXXXXX.jks")"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+            SIGNED=1
+          elif [[ "$signing_vars_set" -gt 0 ]]; then
+            echo "::error::Partial Android signing configuration ($signing_vars_set of 4 secrets set). Set all of ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD, or unset all of them."
+            exit 1
+          else
+            echo "::warning::Android release signing secrets are not configured; producing an unsigned APK."
+          fi
+          (cd android && ./gradlew --no-daemon assembleRelease)
+          mkdir -p dist
+          if [[ "$SIGNED" -eq 1 ]]; then
+            APK="android/app/build/outputs/apk/release/app-release.apk"
+            test -f "$APK"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
+            cp "$APK" dist/mahpastes-android.apk
+          else
+            APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+            test -f "$APK"
+            cp "$APK" dist/mahpastes-android-unsigned.apk
+          fi
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mahpastes-android-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

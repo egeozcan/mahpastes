@@ -1,10 +1,15 @@
-# Mahpastes Android (MVP)
+# Mahpastes Android
 
 Native Android app (Kotlin + Jetpack Compose) powered by Mahpastes's real Go P2P Two-Way Sync engine (`internal/app` + `internal/mobilecore`) compiled as a JNI shared library (`libmahpastes.so`).
 
-## Included MVP Features
+## Included Features
 
-- **Save & view pastes:** Paste directly from the Android clipboard, compose text/Markdown pastes, import images/files, or share text/links/images/files from any Android app via the system Share sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
+- **Fast capture everywhere:**
+  - Dedicated translucent **Share sheet overlay** (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) with one-tap **Recent Tags** quick picks and **Save** / **Save & Open** so sharing stays right over your current app.
+  - **Quick Settings Tile** ("Paste to Mahpastes"), **Launcher App Shortcuts** (Paste clipboard, New note, Scan QR), and a **Home Screen Widget** with quick capture buttons and recent clips.
+  - Direct clipboard paste, text/Markdown composer, and image/file import.
+- **Rich viewing & export:**
+  - Pinch-to-zoom image viewer, inline **Markdown preview / raw** toggle, inline **PDF viewer**, inline **audio & video playback**, **Open with…** external apps, and **Save to device** (Pictures / Movies / Music / Downloads via `MediaStore`).
 - **Tagging & subtags:** Create, rename, recolor, and delete tags and hierarchical subtags (`work/notes`), filter pastes by tag, and assign tags during save or from clip detail.
 - **Peer-to-peer Two-Way Sync & One-Way Share:** Runs the exact same Go libp2p + CRDT + HLC + AES-256-GCM engine as Mahpastes desktop, with live SSE updates, mDNS LAN discovery (`WifiManager.MulticastLock`), DHT rendezvous, and automatic reconnect on network changes.
 - **QR Code key exchange:** Built-in CameraX + ZXing QR scanner (no Play Services required) to scan QR codes shown by Mahpastes desktop, plus on-device QR generation for invites created on Android.
@@ -26,7 +31,10 @@ make android-core
 # 2. Build the debug APK (android/app/build/outputs/apk/debug/app-debug.apk)
 make android-apk
 
-# 3. Run Android unit tests
+# 3. Build the minified R8 release APK
+make android-release
+
+# 4. Run Android JVM unit tests
 make android-test
 ```
 
@@ -34,6 +42,23 @@ Install on a connected phone or emulator:
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+## Release Signing & GitHub Releases
+
+Release builds enable R8 code shrinking and resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`).
+
+To sign release APKs locally or in GitHub Actions (`.github/workflows/build.yml` + `.github/workflows/release.yml`), configure:
+
+- **Local env vars:** `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+- **GitHub Actions secrets:** `ANDROID_KEYSTORE_BASE64` (base64-encoded JKS/PKCS12 keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+
+When all four secrets are set, tagged releases publish a verified signed `mahpastes-android.apk` alongside `SHA256SUMS`. Without signing secrets, CI still tests and builds an unsigned `mahpastes-android-unsigned.apk`.
+
+To bump Android version metadata (Gradle `versionName` + incremented `versionCode`, F-Droid recipe, and Fastlane changelog stub) before tagging a release:
+
+```bash
+bash scripts/android/bump-version.sh 1.11.0
 ```
 
 ## Pairing with Desktop

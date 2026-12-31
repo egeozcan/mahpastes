@@ -1,9 +1,9 @@
 package com.mahpastes.android
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -14,12 +14,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import com.mahpastes.android.ui.IncomingSharePayload
 import com.mahpastes.android.ui.MahpastesApp
 import com.mahpastes.android.ui.theme.MahpastesTheme
 
 class MainActivity : ComponentActivity() {
-    private var incomingShare by mutableStateOf<IncomingSharePayload?>(null)
+    private var pendingQuickAction by mutableStateOf<AppQuickAction?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -29,10 +28,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Only consume the launch share intent on fresh creation (not config-change recreation
+        // Only consume launch quick actions on fresh creation (not config-change recreation
         // after it was already consumed).
-        if (savedInstanceState == null || !savedInstanceState.getBoolean(KEY_SHARE_CONSUMED, false)) {
-            handleIncomingIntent(intent)
+        if (savedInstanceState == null || !savedInstanceState.getBoolean(KEY_QUICK_ACTION_CONSUMED, false)) {
+            handleQuickActionIntent(intent)
         }
 
         val repo = (application as MahpastesApplication).engineRepository
@@ -42,10 +41,10 @@ class MainActivity : ComponentActivity() {
             MahpastesTheme {
                 MahpastesApp(
                     repository = repo,
-                    incomingShare = incomingShare,
-                    onClearIncomingShare = {
-                        incomingShare = null
-                        clearConsumedShareIntent()
+                    pendingQuickAction = pendingQuickAction,
+                    onClearQuickAction = {
+                        pendingQuickAction = null
+                        clearConsumedQuickActionIntent()
                     },
                     onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
                 )
@@ -60,22 +59,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(KEY_SHARE_CONSUMED, incomingShare == null)
+        outState.putBoolean(KEY_QUICK_ACTION_CONSUMED, pendingQuickAction == null)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleQuickActionIntent(intent)
     }
 
-    private fun clearConsumedShareIntent() {
+    private fun handleQuickActionIntent(intent: Intent?) {
+        if (intent == null) return
+        val clipId = intent.getLongExtra(AppQuickAction.EXTRA_CLIP_ID, -1L)
+        val token = intent.getStringExtra(AppQuickAction.EXTRA_INTERNAL_TOKEN)
+        val trusted = AppQuickAction.isTrustedInternalToken(token)
+        val parsed = AppQuickAction.parse(intent.action, clipId, trustedInternal = trusted)
+        if (parsed != null) {
+            pendingQuickAction = parsed
+        }
+    }
+
+    private fun clearConsumedQuickActionIntent() {
         val cur = intent ?: return
-        if (cur.action == Intent.ACTION_SEND || cur.action == Intent.ACTION_SEND_MULTIPLE) {
+        val clipId = cur.getLongExtra(AppQuickAction.EXTRA_CLIP_ID, -1L)
+        if (AppQuickAction.parse(cur.action, clipId) != null) {
             cur.action = Intent.ACTION_MAIN
-            cur.removeExtra(Intent.EXTRA_TEXT)
-            cur.removeExtra(Intent.EXTRA_SUBJECT)
-            cur.removeExtra(Intent.EXTRA_STREAM)
+            cur.removeExtra(AppQuickAction.EXTRA_CLIP_ID)
+            cur.removeExtra(AppQuickAction.EXTRA_INTERNAL_TOKEN)
         }
     }
 
@@ -91,44 +101,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-                if (streamUri != null || !text.isNullOrBlank()) {
-                    incomingShare = IncomingSharePayload(
-                        text = text,
-                        subject = subject,
-                        uris = listOfNotNull(streamUri),
-                        mimeType = intent.type,
-                    )
-                }
-            }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
-                }
-                if (!uris.isNullOrEmpty()) {
-                    incomingShare = IncomingSharePayload(
-                        uris = uris,
-                        mimeType = intent.type,
-                    )
-                }
-            }
-        }
-    }
-
     companion object {
-        private const val KEY_SHARE_CONSUMED = "mahpastes_share_consumed"
+        private const val KEY_QUICK_ACTION_CONSUMED = "mahpastes_quick_action_consumed"
+
+        fun createQuickActionIntent(context: Context, action: String): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                this.action = action
+                putExtra(AppQuickAction.EXTRA_INTERNAL_TOKEN, AppQuickAction.processToken)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            }
+
+        fun createOpenClipIntent(context: Context, clipId: Long): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                action = AppQuickAction.ACTION_OPEN_CLIP
+                putExtra(AppQuickAction.EXTRA_CLIP_ID, clipId)
+                putExtra(AppQuickAction.EXTRA_INTERNAL_TOKEN, AppQuickAction.processToken)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            }
     }
 }

@@ -447,11 +447,22 @@ object SyncStatusHelper {
         }
     }
 
-    fun isSharedOrSyncedTag(tagId: Long?, tags: List<Tag>, shareStatus: ShareStatus): Boolean {
+    /**
+     * Returns true if attaching [tagId] could synchronize or broadcast the clip
+     * (including paused syncs, which queue clips until resumed), OR if authoritative
+     * sync status is unavailable ([shareStatusLoaded] == false or [p2pEnabled] == false).
+     */
+    fun isSharedOrSyncedTag(
+        tagId: Long?,
+        tags: List<Tag>,
+        shareStatus: ShareStatus,
+        shareStatusLoaded: Boolean = true,
+        p2pEnabled: Boolean = true,
+    ): Boolean {
         if (tagId == null) return false
-        val tag = tags.firstOrNull { it.id == tagId } ?: return false
-        val sync = findSyncForTag(tag.name, shareStatus)
-        if (sync != null && !sync.paused && sync.status != "paused") return true
+        if (!shareStatusLoaded || !p2pEnabled) return true
+        val tag = tags.firstOrNull { it.id == tagId } ?: return true
+        if (findSyncForTag(tag.name, shareStatus) != null) return true
         return findShareForTag(tag.name, shareStatus) != null
     }
 

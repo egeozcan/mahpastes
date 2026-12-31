@@ -1,19 +1,29 @@
 package com.mahpastes.android.core
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PersistableBundle
+import android.os.Process
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.mahpastes.android.BuildConfig
 import com.mahpastes.android.data.MahpastesApiClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.IOException
 
@@ -33,6 +43,11 @@ data class StagedUploadFile(
 object AndroidContentHelper {
     private const val SHARED_CACHE_DIR = "shared"
     private const val UPLOAD_TMP_DIR = "upload_tmp"
+    private const val STAGING_TIMEOUT_MS = 120_000L
+    // Per-process subdirectory isolates active uploads from startup cleanup of prior-process leftovers.
+    private val currentProcessTmpDirName: String by lazy {
+        "proc_${Process.myPid()}_${System.nanoTime()}"
+    }
     private const val SHARED_CACHE_MAX_FILES = 12
     private const val SHARED_CACHE_MAX_BYTES = 64L * 1024L * 1024L
     private const val SHARED_CACHE_HARD_MAX_BYTES = 128L * 1024L * 1024L
@@ -157,6 +172,117 @@ object AndroidContentHelper {
     }
 
     /**
+     * Downloads a clip to the FileProvider cache and opens it in an external viewer
+     * via `Intent.ACTION_VIEW` with temporary read permission.
+     */
+    suspend fun openClipExternally(
+        context: Context,
+        api: MahpastesApiClient,
+        clipId: Long,
+        filename: String,
+        contentType: String,
+    ) {
+        val file = downloadToSharedCache(context, api, clipId, filename)
+        val uri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, contentType.ifBlank { "*/*" })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        withContext(Dispatchers.Main) {
+            try {
+                context.startActivity(Intent.createChooser(viewIntent, "Open with"))
+            } catch (_: ActivityNotFoundException) {
+                throw IOException("No app installed to open $contentType")
+            }
+        }
+    }
+
+    /**
+     * Exports a clip to the user's device storage (Pictures/Movies/Music/Downloads
+     * via MediaStore on Android 10+, with zero storage permission required).
+     * Returns a short human-readable destination label.
+     */
+    suspend fun saveClipToDevice(
+        context: Context,
+        api: MahpastesApiClient,
+        clipId: Long,
+        filename: String,
+        contentType: String,
+    ): String = withContext(Dispatchers.IO) {
+        val safeName = sanitizeExportFilename(filename, contentType)
+        val staged = downloadToSharedCache(context, api, clipId, safeName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val mime = contentType.ifBlank { "application/octet-stream" }
+            val (collection, relativeDir, label) = when {
+                mime.startsWith("image/", ignoreCase = true) ->
+                    Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "${Environment.DIRECTORY_PICTURES}/Mahpastes", "Pictures/Mahpastes")
+                mime.startsWith("video/", ignoreCase = true) ->
+                    Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "${Environment.DIRECTORY_MOVIES}/Mahpastes", "Movies/Mahpastes")
+                mime.startsWith("audio/", ignoreCase = true) ->
+                    Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "${Environment.DIRECTORY_MUSIC}/Mahpastes", "Music/Mahpastes")
+                else ->
+                    Triple(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "${Environment.DIRECTORY_DOWNLOADS}/Mahpastes", "Downloads/Mahpastes")
+            }
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val targetUri = resolver.insert(collection, values)
+                ?: throw IOException("Could not create destination file in $label")
+            try {
+                resolver.openOutputStream(targetUri)?.use { out ->
+                    staged.inputStream().use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                } ?: throw IOException("Could not open destination stream")
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                val updated = resolver.update(targetUri, doneValues, null, null)
+                if (updated != 1) {
+                    throw IOException("Failed to publish saved file to $label")
+                }
+                label
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(targetUri, null, null) }
+                throw t
+            }
+        } else {
+            val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(context.filesDir, "downloads")
+            baseDir.mkdirs()
+            val outFile = resolveUniqueFile(baseDir, safeName)
+            staged.copyTo(outFile, overwrite = false)
+            "Downloads (app folder)"
+        }
+    }
+
+    internal fun resolveUniqueFile(dir: File, filename: String): File {
+        var candidate = File(dir, filename)
+        if (!candidate.exists()) return candidate
+        val dot = filename.lastIndexOf('.')
+        val stem = if (dot > 0) filename.substring(0, dot) else filename
+        val ext = if (dot > 0) filename.substring(dot) else ""
+        var counter = 2
+        while (candidate.exists()) {
+            candidate = File(dir, "${stem}_$counter$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    internal fun sanitizeExportFilename(filename: String, contentType: String): String {
+        val cleaned = filename.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        if (cleaned.isNotBlank() && cleaned != "." && cleaned != "..") {
+            return cleaned
+        }
+        return defaultFilenameForMime(contentType)
+    }
+
+    /**
      * Reads direct in-memory clipboard text only. Deliberately avoids
      * [ClipData.Item.coerceToText] on the UI thread, which can synchronously
      * open and stream provider-backed URIs.
@@ -211,6 +337,90 @@ object AndroidContentHelper {
     }
 
     /**
+     * Stages [uri] to a bounded per-process temporary file, executes [block], and guarantees
+     * deletion of the temp file within the same IO coroutine scope. Cancellation closes the
+     * active provider stream so stalled cloud-backed content providers abort promptly.
+     */
+    suspend fun <T> withStagedUriFile(
+        context: Context,
+        uri: Uri,
+        fallbackMime: String? = null,
+        maxBytes: Long = MahpastesApiClient.MAX_UPLOAD_BYTES,
+        stageTimeoutMs: Long = STAGING_TIMEOUT_MS,
+        block: suspend (StagedUploadFile) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val processDir = File(File(context.cacheDir, UPLOAD_TMP_DIR), currentProcessTmpDirName).apply { mkdirs() }
+        val tmpFile = File.createTempFile("upload_", ".bin", processDir)
+        try {
+            val staged = withTimeout(stageTimeoutMs) {
+                val meta = queryMetadata(context, uri, fallbackMime)
+                if (meta.sizeBytes != null && meta.sizeBytes > maxBytes) {
+                    throw IOException("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+                }
+                val stream = try {
+                    context.contentResolver.openInputStream(uri)
+                } catch (se: SecurityException) {
+                    throw IOException("Permission to read this file expired or was denied", se)
+                } ?: throw IOException("Unable to open selected file")
+
+                // Close the blocking InputStream immediately on coroutine cancellation or timeout
+                // so a stalled cloud provider read unblocks right away.
+                val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        runCatching { stream.close() }
+                    }
+                }
+                var total = 0L
+                try {
+                    stream.use { input ->
+                        tmpFile.outputStream().use { output ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > maxBytes) {
+                                    throw IOException("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+                                }
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    }
+                } finally {
+                    cancelHandle.dispose()
+                }
+                StagedUploadFile(
+                    file = tmpFile,
+                    filename = meta.filename,
+                    contentType = meta.contentType,
+                    sizeBytes = total,
+                )
+            }
+            block(staged)
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+    /**
+     * Deletes abandoned upload temp files/directories left behind by PRIOR processes.
+     * Never touches [currentProcessTmpDirName], eliminating any race with cold-start shares.
+     */
+    fun pruneUploadTempDir(context: Context) {
+        val tmpRoot = File(context.cacheDir, UPLOAD_TMP_DIR)
+        if (!tmpRoot.isDirectory) return
+        val activeDirName = currentProcessTmpDirName
+        tmpRoot.listFiles()?.forEach { entry ->
+            if (entry.name != activeDirName) {
+                runCatching { entry.deleteRecursively() }
+            }
+        }
+    }
+
+    /**
      * Streams [uri] directly to a bounded temporary file using a 32 KB buffer so
      * large imports (up to 100 MB) never allocate multi-hundred-MB Java byte arrays.
      * Caller MUST delete [StagedUploadFile.file] after uploading.
@@ -262,7 +472,7 @@ object AndroidContentHelper {
         }
     }
 
-    private suspend fun downloadToSharedCache(
+    suspend fun downloadToSharedCache(
         context: Context,
         api: MahpastesApiClient,
         clipId: Long,

@@ -50,6 +50,15 @@ case "${1:---full}" in
         exit 1
     }
     echo "Stamped wails.json productVersion $product" >&2
+    if [[ -f android/app/build.gradle.kts ]]; then
+        sed -E -i.bak "s/(versionName[[:space:]]*=[[:space:]]*\")[^\"]*\"/\1$product\"/" android/app/build.gradle.kts
+        rm -f android/app/build.gradle.kts.bak
+        grep -q "versionName = \"$product\"" android/app/build.gradle.kts || {
+            echo "Could not stamp versionName into android/app/build.gradle.kts." >&2
+            exit 1
+        }
+        echo "Stamped android/app/build.gradle.kts versionName $product" >&2
+    fi
     ;;
 *)
     echo "Usage: $0 [--full|--product|--commit|--ldflags|--stamp]" >&2

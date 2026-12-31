@@ -86,6 +86,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -105,6 +106,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -118,8 +120,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.mahpastes.android.AppQuickAction
 import com.mahpastes.android.core.AndroidContentHelper
 import com.mahpastes.android.core.FileMetadata
+import com.mahpastes.android.core.RecentTagStore
 import com.mahpastes.android.core.RefreshScope
 import com.mahpastes.android.core.RunningEngine
 import com.mahpastes.android.core.runCatchingNonCancellation
@@ -150,9 +154,13 @@ private const val PAGE_SIZE = 50
 fun PastesScreen(
     engine: RunningEngine,
     shareStatus: ShareStatus,
+    shareStatusLoaded: Boolean = true,
     selectedTagId: Long?,
     onSelectTagId: (Long?) -> Unit,
     refreshTick: Int,
+    pendingQuickAction: AppQuickAction? = null,
+    onClearQuickAction: () -> Unit = {},
+    onUnsavedWorkChanged: (Boolean) -> Unit = {},
     onOpenClip: (Long) -> Unit,
     snackbar: SnackbarController,
     onDataChanged: (RefreshScope) -> Unit,
@@ -178,8 +186,18 @@ fun PastesScreen(
     var showNewPasteSheet by remember { mutableStateOf(false) }
     var showTextComposeDialog by remember { mutableStateOf(false) }
     var composeInitialText by remember { mutableStateOf("") }
+    var composeForceLocalOnly by remember { mutableStateOf(false) }
     var pendingFileUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingFileForceLocalOnly by remember { mutableStateOf(false) }
     var quickTaggingClip by remember { mutableStateOf<Clip?>(null) }
+
+    val hasUnsavedDialogWork = showTextComposeDialog || pendingFileUri != null
+    LaunchedEffect(hasUnsavedDialogWork) {
+        onUnsavedWorkChanged(hasUnsavedDialogWork)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onUnsavedWorkChanged(false) }
+    }
 
     val syncedTagIds = remember(shareStatus, tags) {
         SyncStatusHelper.activeSyncedTagIds(tags, shareStatus)
@@ -328,15 +346,27 @@ fun PastesScreen(
         )
     }
 
-    fun pasteClipboardNow() {
+    fun pasteClipboardNow(forceLocalOnly: Boolean = false) {
         val text = AndroidContentHelper.readClipboardDirectText(context)
         val uri = AndroidContentHelper.readClipboardUri(context)
         when {
             !text.isNullOrBlank() -> {
-                val filterTag = selectedTag
-                val filterIsSharedOrSynced = SyncStatusHelper.isSharedOrSyncedTag(selectedTagId, tags, shareStatus)
-                // Never silently push clipboard contents to a synced or broadcast tag!
-                val initialTagIds = if (filterTag != null && !filterIsSharedOrSynced) {
+                val filterTag = if (forceLocalOnly) null else selectedTag
+                val authoritativeSync = shareStatusLoaded && engine.p2pEnabled
+                val filterIsSharedOrSynced = if (forceLocalOnly) {
+                    false
+                } else {
+                    SyncStatusHelper.isSharedOrSyncedTag(
+                        tagId = selectedTagId,
+                        tags = tags,
+                        shareStatus = shareStatus,
+                        shareStatusLoaded = shareStatusLoaded,
+                        p2pEnabled = engine.p2pEnabled,
+                    )
+                }
+                // Never silently push clipboard contents to a synced (active or paused),
+                // broadcast, stale, or P2P-unavailable tag; external quick captures are always local-only.
+                val initialTagIds = if (filterTag != null && authoritativeSync && !filterIsSharedOrSynced) {
                     listOf(filterTag.id)
                 } else {
                     emptyList()
@@ -356,7 +386,7 @@ fun PastesScreen(
                             showArchived = false
                         }
                         onDataChanged(RefreshScope.ALL)
-                        if (filterTag != null && filterIsSharedOrSynced) {
+                        if (filterTag != null && (!authoritativeSync || filterIsSharedOrSynced)) {
                             snackbar.show(
                                 message = formatUploadFeedback(result, "Saved locally (not synced yet)"),
                                 actionLabel = "Add to ${filterTag.name}",
@@ -388,6 +418,24 @@ fun PastesScreen(
                 }
             }
             uri != null -> {
+                pendingFileForceLocalOnly = forceLocalOnly
+                pendingFileUri = uri
+            }
+            else -> snackbar.show("Clipboard is empty")
+        }
+    }
+
+    fun openClipboardForReview() {
+        val text = AndroidContentHelper.readClipboardDirectText(context)
+        val uri = AndroidContentHelper.readClipboardUri(context)
+        when {
+            !text.isNullOrBlank() -> {
+                composeInitialText = text
+                composeForceLocalOnly = true
+                showTextComposeDialog = true
+            }
+            uri != null -> {
+                pendingFileForceLocalOnly = true
                 pendingFileUri = uri
             }
             else -> snackbar.show("Clipboard is empty")
@@ -451,10 +499,34 @@ fun PastesScreen(
 
     val searchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val windowInfo = LocalWindowInfo.current
     LaunchedEffect(searchOpen) {
         if (searchOpen) {
             delay(50)
             runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(pendingQuickAction, windowInfo.isWindowFocused) {
+        when (val action = pendingQuickAction) {
+            is AppQuickAction.NewNote -> {
+                composeInitialText = ""
+                composeForceLocalOnly = true
+                showTextComposeDialog = true
+                onClearQuickAction()
+            }
+            is AppQuickAction.PasteClipboard -> {
+                if (windowInfo.isWindowFocused) {
+                    // Android 10+ requires window focus before ClipboardManager returns primaryClip.
+                    onClearQuickAction()
+                    if (action.autoSave) {
+                        pasteClipboardNow(forceLocalOnly = true)
+                    } else {
+                        openClipboardForReview()
+                    }
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -818,11 +890,19 @@ fun PastesScreen(
     }
 
     if (showTextComposeDialog) {
+        val safeInitialTags = if (
+            composeForceLocalOnly ||
+            SyncStatusHelper.isSharedOrSyncedTag(selectedTagId, tags, shareStatus, shareStatusLoaded, engine.p2pEnabled)
+        ) {
+            emptySet()
+        } else {
+            setOfNotNull(selectedTagId)
+        }
         NewTextPasteDialog(
             initialText = composeInitialText,
             tags = tags,
             shareStatus = shareStatus,
-            initialSelectedTags = setOfNotNull(selectedTagId),
+            initialSelectedTags = safeInitialTags,
             syncedTagIds = syncedTagIds,
             pausedSyncedTagIds = pausedSyncedTagIds,
             publishedTagIds = publishedTagIds,
@@ -847,20 +927,33 @@ fun PastesScreen(
             },
             onSuccess = { result ->
                 showTextComposeDialog = false
+                composeForceLocalOnly = false
                 if (showArchived) showArchived = false
+                RecentTagStore.recordUsedTags(context, result.appliedTagIds)
                 snackbar.show(formatUploadFeedback(result, "Paste saved"))
                 onDataChanged(RefreshScope.ALL)
             },
-            onDismiss = { showTextComposeDialog = false },
+            onDismiss = {
+                showTextComposeDialog = false
+                composeForceLocalOnly = false
+            },
         )
     }
 
     pendingFileUri?.let { uri ->
+        val safeFileTags = if (
+            pendingFileForceLocalOnly ||
+            SyncStatusHelper.isSharedOrSyncedTag(selectedTagId, tags, shareStatus, shareStatusLoaded, engine.p2pEnabled)
+        ) {
+            emptySet()
+        } else {
+            setOfNotNull(selectedTagId)
+        }
         ImportFileDialog(
             uri = uri,
             tags = tags,
             shareStatus = shareStatus,
-            initialSelectedTags = setOfNotNull(selectedTagId),
+            initialSelectedTags = safeFileTags,
             syncedTagIds = syncedTagIds,
             pausedSyncedTagIds = pausedSyncedTagIds,
             publishedTagIds = publishedTagIds,
@@ -868,10 +961,7 @@ fun PastesScreen(
             onImportSuspend = { filename, chosenTags ->
                 val knownTagsSnapshot = tags
                 runCatchingNonCancellation {
-                    val staged = withContext(Dispatchers.IO) {
-                        AndroidContentHelper.streamUriToTempFile(context, uri)
-                    }
-                    try {
+                    AndroidContentHelper.withStagedUriFile(context, uri) { staged ->
                         engine.api.uploadClipFile(
                             file = staged.file,
                             filename = filename.trim().ifBlank { staged.filename },
@@ -879,18 +969,21 @@ fun PastesScreen(
                             tagIds = chosenTags.toList(),
                             knownTags = knownTagsSnapshot,
                         )
-                    } finally {
-                        runCatching { staged.file.delete() }
                     }
                 }
             },
             onSuccess = { result ->
                 pendingFileUri = null
+                pendingFileForceLocalOnly = false
                 if (showArchived) showArchived = false
+                RecentTagStore.recordUsedTags(context, result.appliedTagIds)
                 snackbar.show(formatUploadFeedback(result, "File saved"))
                 onDataChanged(RefreshScope.ALL)
             },
-            onDismiss = { pendingFileUri = null },
+            onDismiss = {
+                pendingFileUri = null
+                pendingFileForceLocalOnly = false
+            },
         )
     }
 
@@ -910,6 +1003,7 @@ fun PastesScreen(
                             engine.api.removeTagFromClip(clip.id, tagId)
                         } else {
                             engine.api.addTagToClip(clip.id, tagId)
+                            RecentTagStore.recordUsedTags(context, listOf(tagId))
                         }
                         engine.api.getClip(clip.id)
                     }.onSuccess { updated ->

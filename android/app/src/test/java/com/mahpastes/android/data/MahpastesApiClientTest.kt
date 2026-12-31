@@ -225,8 +225,39 @@ class MahpastesApiClientTest {
         )
         assertTrue(res.created)
         assertTrue(res.appliedTagIds.isEmpty())
+        assertEquals(listOf(99L), res.failedTagIds)
         assertEquals(1, res.taggingErrors.size)
         assertTrue(res.taggingErrors[0].contains("tag not found"))
+    }
+
+    @Test
+    fun uploadClipCommitsClipEvenWhenTaggingHitsIoException() = runTest {
+        val noRetryClient = MahpastesApiClient(
+            baseUrl = server.url("").toString().trimEnd('/'),
+            token = "secret-token",
+            httpClient = MahpastesApiClient.defaultClient("secret-token").newBuilder()
+                .retryOnConnectionFailure(false)
+                .build(),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(201)
+                .setBody("""{"id": 51, "filename": "b.txt", "content_type": "text/plain", "size": 1, "tags": []}""")
+        )
+        // Drop the socket after receiving PUT /tags/77 so addTagToClip throws IOException.
+        server.enqueue(
+            MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        )
+        val res = noRetryClient.uploadClip(
+            bytes = "b".encodeToByteArray(),
+            filename = "b.txt",
+            contentType = "text/plain",
+            tagIds = listOf(77L),
+        )
+        assertTrue(res.created)
+        assertEquals(51L, res.clip.id)
+        assertEquals(listOf(77L), res.failedTagIds)
+        assertEquals(1, res.taggingErrors.size)
     }
 
     @Test
@@ -356,5 +387,31 @@ class MahpastesApiClientTest {
         assertFalse(5L in published)
         assertFalse(6L in synced)
         assertFalse(6L in published)
+    }
+
+    @Test
+    fun listClipsBoundedFetchesAndRespectsCallTimeout() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"clips":[{"id":9,"filename":"recent.txt","content_type":"text/plain","size":4}],"total":1,"limit":4,"offset":0}""")
+        )
+        val ok = client.listClipsBounded(limit = 4, callTimeoutMs = 1_500L)
+        assertEquals(1, ok.clips.size)
+        assertEquals("recent.txt", ok.clips[0].filename)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeadersDelay(1_200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .setBody("""{"clips":[],"total":0,"limit":4,"offset":0}""")
+        )
+        var timedOut = false
+        try {
+            client.listClipsBounded(limit = 4, callTimeoutMs = 200L)
+        } catch (_: java.io.IOException) {
+            timedOut = true
+        }
+        assertTrue("Expected bounded request to fail on short call timeout", timedOut)
     }
 }
