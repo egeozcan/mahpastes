@@ -507,7 +507,9 @@ func (a *App) Bootstrap(ctx context.Context, opts BootstrapOptions) error {
 		a.thumbCache = tc
 	}
 
-	StartCleanupJob(ctx, a.db, a.tempStore, a.thumbCache)
+	startCleanupJobWithSync(ctx, a.db, a.tempStore, a.thumbCache, func(refs []SyncClipRef) {
+		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(refs) })
+	})
 
 	a.searchIndex = newSearchIndex(a.db)
 	a.searchIndex.start(ctx)
@@ -536,6 +538,9 @@ func (a *App) Bootstrap(ctx context.Context, opts BootstrapOptions) error {
 	} else {
 		a.shareManager = sm
 		sm.SetEventFn(a.bridge.Emit)
+		if sm.Sync() != nil {
+			sm.Sync().SetCallbacks(a.makeSyncCallbacks())
+		}
 		if err := sm.ResumeAll(); err != nil {
 			log.Printf("Warning: ShareManager ResumeAll: %v", err)
 		}
@@ -860,7 +865,54 @@ func (a *App) spawnAdmittedShareHook(clipID, tagID int64, source string) {
 		if err := sm.OnClipCreated(clipID, []int64{tagID}); err != nil {
 			log.Printf("share: OnClipCreated(%d) from %s: %v", clipID, source, err)
 		}
+		if syncMgr := sm.Sync(); syncMgr != nil {
+			syncMgr.OnClipTagsChanged(clipID)
+		}
 	}()
+}
+
+// spawnSyncHook runs fn against the active SyncManager under the same
+// shareHookWG quiesce gate that RestoreBackup and Shutdown drain.
+func (a *App) spawnSyncHook(fn func(*SyncManager)) {
+	if !a.tryAddShareHook() {
+		return
+	}
+	sm := a.shareManager
+	if sm == nil || sm.Sync() == nil {
+		a.shareHookWG.Done()
+		return
+	}
+	syncMgr := sm.Sync()
+	go func() {
+		defer a.shareHookWG.Done()
+		fn(syncMgr)
+	}()
+}
+
+// captureSyncClipRefs snapshots (sync_row_id, item_uid) for clipIDs before a
+// local DELETE FROM clips triggers ON DELETE SET NULL on sync_items.
+func (a *App) captureSyncClipRefs(clipIDs []int64) []SyncClipRef {
+	if a.shareManager == nil || a.shareManager.Sync() == nil {
+		return nil
+	}
+	return a.shareManager.Sync().CaptureSyncClipRefs(clipIDs)
+}
+
+func (a *App) makeSyncCallbacks() SyncCallbacks {
+	return SyncCallbacks{
+		OnContentChanged: func(clipIDs []int64) {
+			if a.thumbCache != nil {
+				a.thumbCache.DropOrphansSoon()
+			}
+			_ = a.deleteTempFilesForClipIDs(clipIDs)
+		},
+		OnClipsDeleted: func(clipIDs []int64) {
+			if a.thumbCache != nil {
+				a.thumbCache.DropOrphansSoon()
+			}
+			_ = a.deleteTempFilesForClipIDs(clipIDs)
+		},
+	}
 }
 
 // spawnShareHook takes an admission and publishes one newly tagged clip,
@@ -2261,6 +2313,7 @@ func (a *App) UpdateClipData(id int64, contentType string, base64Data string, fi
 	if err := a.deleteTempFilesForClipIDs([]int64{id}); err != nil {
 		log.Printf("Warning: failed to drop temp file for updated clip %d: %v", id, err)
 	}
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipContentUpdated(id) })
 
 	return nil
 }
@@ -2373,11 +2426,13 @@ func (a *App) RenameClip(id int64, newFilename string) error {
 		"id":       id,
 		"filename": newFilename,
 	})
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipRenamed(id) })
 	return nil
 }
 
 // DeleteClip deletes a clip by ID
 func (a *App) DeleteClip(id int64) error {
+	syncRefs := a.captureSyncClipRefs([]int64{id})
 	// Get tag IDs before deleting (to clean up orphaned tags)
 	rows, err := a.db.Query("SELECT tag_id FROM clip_tags WHERE clip_id = ?", id)
 	if err != nil {
@@ -2415,6 +2470,9 @@ func (a *App) DeleteClip(id int64) error {
 	// Emit plugin event
 	if a.pluginManager != nil {
 		a.emitPluginEvent("clip:deleted", id)
+	}
+	if len(syncRefs) > 0 {
+		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(syncRefs) })
 	}
 	return nil
 }
@@ -2505,6 +2563,9 @@ func (a *App) MergeDuplicates(clipID int64) error {
 		}
 	}
 
+	// Capture sync refs before deleting duplicates.
+	syncRefs := a.captureSyncClipRefs(duplicateIDs)
+
 	// Delete clip_tags for duplicates
 	for _, dupID := range duplicateIDs {
 		tx.Exec("DELETE FROM clip_tags WHERE clip_id = ?", dupID)
@@ -2533,6 +2594,12 @@ func (a *App) MergeDuplicates(clipID int64) error {
 			a.emitPluginEvent("clip:deleted", dupID)
 		}
 	}
+	a.spawnSyncHook(func(s *SyncManager) {
+		if len(syncRefs) > 0 {
+			s.OnClipsDeleted(syncRefs)
+		}
+		s.OnClipTagsChanged(survivorID)
+	})
 
 	return nil
 }
@@ -2618,6 +2685,7 @@ func (a *App) ToggleArchive(id int64) error {
 		}
 	}
 
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged([]int64{id}) })
 	return nil
 }
 
@@ -2627,6 +2695,7 @@ func (a *App) CancelExpiration(id int64) error {
 	if err != nil {
 		return fmt.Errorf("failed to cancel expiration: %w", err)
 	}
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipExpirationChanged([]int64{id}) })
 	return nil
 }
 
@@ -2640,6 +2709,7 @@ func (a *App) SetExpiration(id int64, minutes int) error {
 	if err != nil {
 		return fmt.Errorf("failed to set expiration: %w", err)
 	}
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipExpirationChanged([]int64{id}) })
 	return nil
 }
 
@@ -2727,6 +2797,12 @@ func (a *App) CreateTag(name string) (*Tag, error) {
 		"color": color,
 	})
 	a.emitEvent("tag:created", map[string]any{"id": id, "name": name, "color": color})
+	a.spawnSyncHook(func(s *SyncManager) {
+		for _, anc := range createdAncestors {
+			s.OnTagCreated(anc.Name, anc.Color)
+		}
+		s.OnTagCreated(name, color)
+	})
 
 	return &Tag{
 		ID:    id,
@@ -2918,6 +2994,7 @@ func (a *App) UpdateTag(id int64, name, color string) error {
 		"old_name": oldName,
 		"new_name": name,
 	})
+	a.spawnSyncHook(func(s *SyncManager) { s.OnTagUpdated(id, oldName, name, color) })
 
 	return nil
 }
@@ -3010,6 +3087,7 @@ func (a *App) DeleteTag(id int64) error {
 	}
 	// Emit Wails runtime event so the frontend can re-resolve folder view.
 	a.emitEvent("tag:deleted", map[string]any{"id": id, "name": name})
+	a.spawnSyncHook(func(s *SyncManager) { s.OnSubtagDeleted(name) })
 
 	return nil
 }
@@ -3285,6 +3363,7 @@ func (a *App) MergeTag(sourceID, destID int64) error {
 		"source_id": sourceID, "dest_id": destID,
 		"source_name": srcName, "dest_name": dstName,
 	})
+	a.spawnSyncHook(func(s *SyncManager) { s.OnTagUpdated(sourceID, srcName, dstName, "") })
 
 	return nil
 }
@@ -3652,6 +3731,7 @@ func (a *App) RemoveTagFromClip(clipID, tagID int64) error {
 
 	// Clean up orphaned tag
 	a.deleteTagIfOrphaned(tagID)
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipTagsChanged(clipID) })
 	return nil
 }
 
@@ -3787,6 +3867,7 @@ var orphanTagDeleteSQL = `
 	  AND NOT EXISTS (SELECT 1 FROM tags child WHERE ` + underTagColSQL("child.name", "tags.name") + `)
 	  AND NOT EXISTS (SELECT 1 FROM shares WHERE tag_id = tags.id)
 	  AND NOT EXISTS (SELECT 1 FROM follows WHERE local_tag_id = tags.id)
+	  AND NOT EXISTS (SELECT 1 FROM syncs WHERE local_tag_id = tags.id)
 	  AND NOT EXISTS (SELECT 1 FROM watched_folders WHERE auto_tag_id = tags.id)
 	  AND NOT EXISTS (SELECT 1 FROM api_keys WHERE scoped_tag_id = tags.id AND is_revoked = 0)`
 
@@ -4234,6 +4315,12 @@ func (a *App) BulkRemoveTag(clipIDs []int64, tagID int64) error {
 
 	// Clean up orphaned tag
 	a.deleteTagIfOrphaned(tagID)
+	bulkIDs := append([]int64(nil), clipIDs...)
+	a.spawnSyncHook(func(s *SyncManager) {
+		for _, cid := range bulkIDs {
+			s.OnClipTagsChanged(cid)
+		}
+	})
 	return nil
 }
 
@@ -4272,6 +4359,7 @@ func (a *App) BulkDelete(ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	syncRefs := a.captureSyncClipRefs(ids)
 
 	placeholders := make([]string, len(ids))
 	args := make([]interface{}, len(ids))
@@ -4316,6 +4404,9 @@ func (a *App) BulkDelete(ids []int64) error {
 	for _, tagID := range tagIDs {
 		a.deleteTagIfOrphaned(tagID)
 	}
+	if len(syncRefs) > 0 {
+		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(syncRefs) })
+	}
 	return nil
 }
 
@@ -4337,6 +4428,8 @@ func (a *App) BulkArchive(ids []int64) error {
 	if err != nil {
 		return fmt.Errorf("failed to bulk archive: %w", err)
 	}
+	idsCopy := append([]int64(nil), ids...)
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged(idsCopy) })
 	return nil
 }
 
@@ -4358,6 +4451,8 @@ func (a *App) BulkUnarchive(ids []int64) error {
 	if err != nil {
 		return fmt.Errorf("failed to bulk unarchive: %w", err)
 	}
+	idsCopy := append([]int64(nil), ids...)
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged(idsCopy) })
 	return nil
 }
 
@@ -4385,6 +4480,8 @@ func (a *App) BulkSetExpiration(ids []int64, minutes int) error {
 	if err != nil {
 		return fmt.Errorf("failed to bulk set expiration: %w", err)
 	}
+	idsCopy := append([]int64(nil), ids...)
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipExpirationChanged(idsCopy) })
 	return nil
 }
 
@@ -4406,6 +4503,8 @@ func (a *App) BulkCancelExpiration(ids []int64) error {
 	if err != nil {
 		return fmt.Errorf("failed to bulk cancel expiration: %w", err)
 	}
+	idsCopy := append([]int64(nil), ids...)
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipExpirationChanged(idsCopy) })
 	return nil
 }
 
@@ -5005,7 +5104,11 @@ func (a *App) UpdateClipMetadata(clipID int64, modify func(meta map[string]strin
 	if _, err := tx.Exec("UPDATE clips SET metadata = ? WHERE id = ?", string(encoded), clipID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.spawnSyncHook(func(s *SyncManager) { s.OnClipMetadataChanged(clipID) })
+	return nil
 }
 
 // SetClipMetadata sets a single metadata key-value pair on a clip (upsert)

@@ -35,8 +35,9 @@ const mdnsServiceTag = "mahpastes-share"
 // libp2p adds the peer to the peerstore automatically, which is exactly what
 // dialByPeerID's fast path needs.
 type mdnsNotifee struct {
-	host host.Host
-	ctx  context.Context
+	host       host.Host
+	ctx        context.Context
+	onPeerConn func(peer.ID)
 }
 
 func (n *mdnsNotifee) HandlePeerFound(pi peer.AddrInfo) {
@@ -44,10 +45,14 @@ func (n *mdnsNotifee) HandlePeerFound(pi peer.AddrInfo) {
 	defer cancel()
 	if err := n.host.Connect(cctx, pi); err != nil {
 		log.Printf("share: mdns peer connect %s: %v", pi.ID, err)
+		return
+	}
+	if n.onPeerConn != nil {
+		n.onPeerConn(pi.ID)
 	}
 }
 
-// ShareManager owns the libp2p host and tracks publications + follows.
+// ShareManager owns the libp2p host and tracks publications, follows, and two-way syncs.
 type ShareManager struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -57,6 +62,7 @@ type ShareManager struct {
 	host    host.Host
 	dht     *dht.IpfsDHT
 	mdnsSvc mdns.Service
+	syncMgr *SyncManager
 
 	mu           sync.RWMutex
 	publications map[int64]*publication // keyed by shares.id
@@ -202,10 +208,24 @@ func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*Share
 		logs:         newShareLogBuffer(),
 	}
 
+	// Attach two-way SyncManager to the same libp2p host/identity/DHT/log buffer.
+	syncMgr, err := NewSyncManager(m)
+	if err != nil {
+		_ = kad.Close()
+		_ = h.Close()
+		cancel()
+		return nil, fmt.Errorf("sync manager: %w", err)
+	}
+	m.syncMgr = syncMgr
+
 	// mDNS discovery: automatically find and connect to other mahpastes instances
 	// on the same host or LAN without needing a populated DHT routing table.
 	// This is the primary discovery mechanism for same-host e2e tests.
-	mdnsSvc := mdns.NewMdnsService(h, mdnsServiceTag, &mdnsNotifee{host: h, ctx: ctx})
+	mdnsSvc := mdns.NewMdnsService(h, mdnsServiceTag, &mdnsNotifee{
+		host:       h,
+		ctx:        ctx,
+		onPeerConn: syncMgr.NotifyPeerConnected,
+	})
 	if err := mdnsSvc.Start(); err != nil {
 		log.Printf("share: mdns start (non-fatal): %v", err)
 	} else {
@@ -214,7 +234,7 @@ func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*Share
 		m.mdnsSvc = mdnsSvc
 	}
 
-	// Register the single application protocol.
+	// Register the one-way share application protocol.
 	h.SetStreamHandler(ShareProtocolID, m.handlePublisherStream)
 
 	return m, nil
@@ -222,6 +242,9 @@ func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*Share
 
 // Host exposes the libp2p host for tests and advanced operations.
 func (m *ShareManager) Host() host.Host { return m.host }
+
+// Sync exposes the sibling two-way SyncManager sharing this libp2p host.
+func (m *ShareManager) Sync() *SyncManager { return m.syncMgr }
 
 // SetEventFn installs the frontend event emitter (called from App.startup).
 func (m *ShareManager) SetEventFn(fn func(string, ...any)) {
@@ -255,6 +278,10 @@ func (m *ShareManager) Stop() {
 	m.loopMu.Lock()
 	m.stopping = true
 	m.loopMu.Unlock()
+
+	if m.syncMgr != nil {
+		m.syncMgr.Stop()
+	}
 
 	m.mu.Lock()
 	for _, f := range m.follows {
@@ -1319,6 +1346,12 @@ func (m *ShareManager) StartShare(tagID int64) (ShareInfo, error) {
 	if err := m.db.QueryRow(`SELECT COUNT(*) FROM shares WHERE tag_id = ?`, tagID).Scan(&existing); err == nil && existing > 0 {
 		return info, fmt.Errorf("this tag is already shared — stop the existing share first")
 	}
+	var checkTagName string
+	if err := m.db.QueryRow(`SELECT name FROM tags WHERE id = ?`, tagID).Scan(&checkTagName); err == nil && checkTagName != "" {
+		if err := checkSyncOnlyOverlap(m.db, checkTagName); err != nil {
+			return info, err
+		}
+	}
 
 	symkey := make([]byte, 32)
 	if _, err := rand.Read(symkey); err != nil {
@@ -1961,7 +1994,15 @@ func (m *ShareManager) decodeAndCheckSelf(shareString string) (peer.ID, []byte, 
 func (m *ShareManager) followCommit(pid peer.ID, symkey []byte, localTagName string) (FollowInfo, error) {
 	var info FollowInfo
 
-	localTagID, err := m.resolveOrCreateTag(localTagName)
+	trimmedTag, err := validateTagName(localTagName)
+	if err != nil {
+		return info, fmt.Errorf("tag: %w", err)
+	}
+	if err := checkSyncOnlyOverlap(m.db, trimmedTag); err != nil {
+		return info, err
+	}
+
+	localTagID, err := m.resolveOrCreateTag(trimmedTag)
 	if err != nil {
 		return info, fmt.Errorf("tag: %w", err)
 	}
@@ -2654,6 +2695,11 @@ func (m *ShareManager) ResumeAll() error {
 			log.Printf("share: manager stopping; follow %d gets no loop this run (resumed on next startup)", f.id)
 		}
 	}
+	if m.syncMgr != nil {
+		if err := m.syncMgr.ResumeAll(); err != nil {
+			return fmt.Errorf("resume syncs: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -2727,6 +2773,9 @@ func (m *ShareManager) AgeShareRingForTest(seconds int64) error {
 func (m *ShareManager) StartSweepers() {
 	m.spawnLoop(m.runRingSweeper)
 	m.spawnLoop(m.runStagingJanitor)
+	if m.syncMgr != nil {
+		m.syncMgr.StartSweeper()
+	}
 }
 
 func (m *ShareManager) runRingSweeper() {

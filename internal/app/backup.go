@@ -1527,6 +1527,9 @@ func (a *App) rebuildShareManagerAfterRestore(dataDir string) error {
 		return fmt.Errorf("rebuild share manager after restore: %w", err)
 	}
 	sm.SetEventFn(a.bridge.Emit)
+	if sm.Sync() != nil {
+		sm.Sync().SetCallbacks(a.makeSyncCallbacks())
+	}
 	if err := sm.ResumeAll(); err != nil {
 		fmt.Printf("Warning: ShareManager ResumeAll after restore: %v\n", err)
 	}

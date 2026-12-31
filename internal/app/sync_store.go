@@ -111,6 +111,29 @@ func tagPathsOverlap(a, b string) bool {
 	return a == b || isDescendantOf(a, b) || isDescendantOf(b, a)
 }
 
+// checkSyncOnlyOverlap returns an error if tagName equals or overlaps any
+// existing two-way sync subtree (used by one-way StartShare and Follow).
+func checkSyncOnlyOverlap(q sqlQueryer, tagName string) error {
+	rows, err := q.Query(`SELECT t.name FROM syncs s JOIN tags t ON t.id = s.local_tag_id`)
+	if err != nil {
+		if isSQLiteNoSuchTable(err) {
+			return nil
+		}
+		return fmt.Errorf("check sync overlap: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if tagPathsOverlap(tagName, name) {
+			return fmt.Errorf("tag %q overlaps existing two-way sync on %q", tagName, name)
+		}
+	}
+	return rows.Err()
+}
+
 // checkSyncTagOverlap returns an error if tagName equals or overlaps any
 // existing sync subtree, active one-way share, or one-way follow.
 func checkSyncTagOverlap(q sqlQueryer, tagName string, excludeSyncID int64) error {
