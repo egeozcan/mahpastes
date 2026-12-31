@@ -350,16 +350,21 @@
         }
 
         function setClips(clips) {
+            if (state.phase === 'closed') return;
+            const previous = state.clips;
             const previousIndex = currentIndex();
             state.clips = [...clips];
-            if (state.phase === 'closed') return;
             if (state.clips.length === 0) {
                 close();
                 return;
             }
             if (!currentClip()) {
+                // Several clips can expire together, including ones before
+                // this clip. The old index alone can skip its next neighbour.
+                const remaining = new Set(state.clips.map(clip => String(clip.id)));
+                const next = previous.find((clip, i) => i > previousIndex && remaining.has(String(clip.id)));
                 const nextIndex = Math.max(0, Math.min(previousIndex, state.clips.length - 1));
-                state.currentId = state.clips[nextIndex].id;
+                state.currentId = next ? next.id : state.clips[nextIndex].id;
                 void renderCurrent();
             } else {
                 renderBoundaryState();
@@ -437,6 +442,8 @@
         function close() {
             if (state.phase === 'closed') return;
             state.phase = 'closed';
+            state.clips = [];
+            state.currentId = null;
             state.requestGeneration++;
             resetWheelNavigation();
             if (state.focusTrapCleanup) state.focusTrapCleanup();
@@ -747,7 +754,7 @@
 
         resetViewport();
 
-        return Object.freeze({ open, openSingle, setClips, command, close });
+        return Object.freeze({ open, openSingle, setClips, command, close, isOpen: () => state.phase !== 'closed' });
     }
 
     window.createLightboxController = createLightboxController;

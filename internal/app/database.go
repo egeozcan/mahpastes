@@ -136,7 +136,6 @@ func initDB() (*sql.DB, error) {
 	_, _ = db.Exec("ALTER TABLE clips ADD COLUMN expires_at DATETIME")
 	// Migrate: Add content_hash column for deduplication
 	_, _ = db.Exec("ALTER TABLE clips ADD COLUMN content_hash TEXT DEFAULT ''")
-	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_clips_content_hash ON clips(content_hash)")
 	// Migrate: Add metadata column for key-value metadata (JSON)
 	_, _ = db.Exec("ALTER TABLE clips ADD COLUMN metadata TEXT DEFAULT '{}'")
 	if err := ensureClipListingIndexes(db); err != nil {
@@ -553,6 +552,13 @@ func promoteMarkdownClipTypes(db sqlExecer) error {
 	return err
 }
 
+// The startup check must not walk media blobs to reach expires_at. Modern
+// UTC timestamps are 19 characters, shorter than every legacy value with a
+// zone offset and abbreviation. Leave those rows in SQLite.
+const legacyExpiriesSQL = `SELECT id, CAST(expires_at AS TEXT)
+	FROM clips INDEXED BY ` + clipListingIndex + `
+	WHERE expires_at IS NOT NULL AND length(CAST(expires_at AS TEXT)) > 19`
+
 // migrateClipExpiresAtToUTC rewrites any clips.expires_at stored in Go's
 // time.Time.String() format — a local-zone string with a monotonic-clock suffix
 // that SQLite cannot parse or compare against CURRENT_TIMESTAMP — into canonical
@@ -561,7 +567,7 @@ func promoteMarkdownClipTypes(db sqlExecer) error {
 // Idempotent: rows already in canonical form do not parse as a Go time string
 // and are left untouched.
 func migrateClipExpiresAtToUTC(db *sql.DB) {
-	rows, err := db.Query("SELECT id, CAST(expires_at AS TEXT) FROM clips WHERE expires_at IS NOT NULL")
+	rows, err := db.Query(legacyExpiriesSQL)
 	if err != nil {
 		log.Printf("Warning: expires_at migration query failed: %v", err)
 		return
@@ -947,6 +953,13 @@ const clipListingIndex = "idx_clips_listing"
 // folder-drag matching) without touching the table.
 const clipFilenameIndex = "idx_clips_by_filename"
 
+// Keep (hash, id) together so a revision check can seek one clip even when
+// its name or content is common. The same index covers duplicate summaries
+// in hash order without reading through data to reach filename.
+const clipHashIndex = "idx_clips_by_hash"
+const createClipHashIndex = "CREATE INDEX IF NOT EXISTS " + clipHashIndex +
+	" ON clips(content_hash, id, filename, content_type, is_archived, expires_at)"
+
 // ensureClipListingIndexes creates the clip listing indexes. On an existing
 // library each new index is one full read of every clip (SQLite builds an
 // index by scanning the table), so the build is logged with its duration.
@@ -967,6 +980,7 @@ func ensureClipListingIndexes(db *sql.DB) error {
 			" ON clips(is_archived, created_at, id, expires_at, filename, content_type, content_hash, LENGTH(data))"},
 		{clipFilenameIndex, "CREATE INDEX IF NOT EXISTS " + clipFilenameIndex +
 			" ON clips(filename, content_type, is_archived, expires_at, content_hash)"},
+		{clipHashIndex, createClipHashIndex},
 	}
 	for _, idx := range indexes {
 		var exists int
@@ -985,6 +999,10 @@ func ensureClipListingIndexes(db *sql.DB) error {
 		if hasClips == 1 {
 			log.Printf("Built clip index %s in %v", idx.name, time.Since(start).Round(time.Millisecond))
 		}
+	}
+	// Retain the old hash lookup until its covering replacement is ready.
+	if _, err := db.Exec("DROP INDEX IF EXISTS idx_clips_content_hash"); err != nil {
+		log.Printf("Warning: Failed to drop old hash index: %v", err)
 	}
 	return nil
 }

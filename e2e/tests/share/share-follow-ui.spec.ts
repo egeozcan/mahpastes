@@ -16,6 +16,7 @@
  */
 
 import { test, expect } from '../../fixtures/test-fixtures.js';
+import { selectors } from '../../helpers/selectors.js';
 
 // Valid-shape share string — passes parseShareStringClientSide. Backend is
 // stubbed so its actual decodability doesn't matter here.
@@ -170,6 +171,34 @@ test.describe('Share - Follow UI (mocked backend)', () => {
     const args = await app.page.evaluate(() => (window as any).__testFollowWithoutDialArgs);
     expect(args.tag).toBe('offline-inbox');
     expect(args.s).toBe(FAKE_LINK_A);
+  });
+
+  test('followShare retries an unreachable publisher before subscribing normally', async ({ app }) => {
+    await app.page.locator(selectors.followShare.retryButton).evaluate(retryButton => {
+      const w = window as any;
+      const svc = w.go.main.ShareService;
+      const calls: string[][] = [];
+      w.__testFollowCalls = calls;
+      retryButton.addEventListener('click', () => {
+        calls.push(['Retry']);
+      }, { capture: true, once: true });
+      svc.TestFollowConnection = async (link: string) => {
+        calls.push(['probe', link]);
+        if (calls.length === 1) throw new Error('initial dial: dht find peer: no peers');
+      };
+      svc.Follow = async (link: string, tag: string) => {
+        calls.push(['Follow', link, tag]);
+      };
+      svc.FollowWithoutDial = async () => { calls.push(['FollowWithoutDial']); };
+    });
+
+    await app.followShare(FAKE_LINK_A, 'shared/inbox');
+    expect(await app.page.evaluate(() => (window as any).__testFollowCalls)).toEqual([
+      ['probe', FAKE_LINK_A],
+      ['Retry'],
+      ['probe', FAKE_LINK_A],
+      ['Follow', FAKE_LINK_A, 'shared/inbox'],
+    ]);
   });
 
   test('autocomplete shows existing tags and a Create-new row', async ({ app }) => {

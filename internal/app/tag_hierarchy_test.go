@@ -228,7 +228,7 @@ func TestGetDescendantTagIDs(t *testing.T) {
 	workID := createTestTag(t, app.db, "photos/work", "#ddd")
 	createTestTag(t, app.db, "documents", "#eee") // unrelated
 
-	ids, err := app.getDescendantTagIDs(photosID)
+	ids, err := app.getDescendantTagIDs(t.Context(), photosID)
 	if err != nil {
 		t.Fatalf("getDescendantTagIDs: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestGetDescendantTagIDs(t *testing.T) {
 	}
 
 	// vacation should only have beach as descendant
-	ids, err = app.getDescendantTagIDs(vacationID)
+	ids, err = app.getDescendantTagIDs(t.Context(), vacationID)
 	if err != nil {
 		t.Fatalf("getDescendantTagIDs(vacation): %v", err)
 	}
@@ -252,7 +252,7 @@ func TestGetDescendantTagIDs(t *testing.T) {
 	}
 
 	// leaf tag should have no descendants
-	ids, err = app.getDescendantTagIDs(beachID)
+	ids, err = app.getDescendantTagIDs(t.Context(), beachID)
 	if err != nil {
 		t.Fatalf("getDescendantTagIDs(beach): %v", err)
 	}
@@ -261,7 +261,7 @@ func TestGetDescendantTagIDs(t *testing.T) {
 	}
 
 	// non-existent tag should error
-	_, err = app.getDescendantTagIDs(9999)
+	_, err = app.getDescendantTagIDs(t.Context(), 9999)
 	if err == nil {
 		t.Error("expected error for non-existent tag")
 	}

@@ -186,13 +186,8 @@ export class AppHelper {
   }
 
   async refreshClips(): Promise<void> {
-    // Refresh the gallery from the database without a full page reload.
-    // Uses loadClips() to re-render the gallery from backend data.
-    await this.page.evaluate(async () => {
-      // @ts-ignore
-      if (typeof loadClips === 'function') await loadClips();
-    });
-    await this.page.waitForFunction(() => (window as any).__appReady === true, { timeout: 10000 });
+    // A superseded load resolves before its replacement renders the cards.
+    await this.withGalleryRender(() => this.page.evaluate(() => window.loadClips()));
   }
 
   /**
@@ -3624,14 +3619,7 @@ export class AppHelper {
     await this.page.evaluate((id) => (window as any).go.main.ShareService.StopShare(id), tagID);
   }
 
-  /**
-   * Open the follow share modal, paste the share string, fill the local tag name,
-   * confirm, and wait for the modal to close.
-   *
-   * Note: The tag section is only revealed after the textarea receives a valid
-   * share string via its `input` event. Playwright's `fill()` dispatches that event,
-   * so we wait for the section to become visible before filling the tag name.
-   */
+  // Subscribe through the modal after a successful connection probe.
   async followShare(shareString: string, localTagName: string): Promise<void> {
     await this.openDrawer();
     await this.page.click('#view-tab-share');
@@ -3646,22 +3634,21 @@ export class AppHelper {
       () => !(document.getElementById('follow-share-modal')?.classList.contains('hidden') ?? true),
       { timeout: 5000 },
     );
-    // Use locator fill to reliably dispatch input event, which reveals the tag section.
-    await this.page.locator('#follow-share-string').fill(shareString);
-    // Explicitly dispatch the input event in case the textarea listener missed it.
-    await this.page.evaluate(() => {
-      const el = document.getElementById('follow-share-string');
-      if (el) el.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    // Wait for the tag-name section to be revealed by the textarea input event handler.
-    await this.page.waitForFunction(
-      () => !(document.getElementById('follow-share-tag-section')?.classList.contains('hidden') ?? true),
-      { timeout: 10000 },
-    );
-    await this.page.locator('#follow-share-local-tag').fill(localTagName);
+    const follow = selectors.followShare;
+    await this.page.locator(follow.link).fill(shareString);
+    // The first probe can precede mDNS discovery. Only retry a failed dial
+    // through the UI, keeping every probe within the same connection deadline.
+    const retry = this.page.locator(follow.unreachable, { hasText: "Can't reach that peer" })
+      .locator(follow.retryButton);
+    const tagInput = this.page.locator(follow.localTag);
+    await expect.poll(async () => {
+      if (await retry.isVisible()) await retry.click();
+      return tagInput.isVisible();
+    }, { timeout: 10000, message: 'Expected the publisher to be reachable before following' }).toBe(true);
+    await tagInput.fill(localTagName);
     // Dismiss the tag autocomplete dropdown so it doesn't overlap the
     // Confirm button and intercept the click.
-    await this.page.locator('#follow-share-local-tag').evaluate((el: HTMLElement) => el.blur());
+    await tagInput.blur();
     await this.page.waitForFunction(
       () => {
         const d = document.querySelector('#follow-share-tag-section [role="listbox"]');
@@ -3827,30 +3814,15 @@ export class AppHelper {
     );
   }
 
-  /**
-   * Type the destination tag name into the merge modal's input and wait for
-   * the 200ms preview debounce to complete.
-   */
+  // Opening the modal clears the preview. Wait for the first destination's
+  // result, including any blockers, after the debounce and backend calls.
   async enterMergeDestination(destName: string): Promise<void> {
-    await this.page.fill('#merge-tag-dest-input', destName);
-    // Dispatch input event to trigger debounce timer.
-    await this.page.evaluate(() => {
-      const el = document.getElementById('merge-tag-dest-input');
-      if (el) el.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    // Wait for the 200ms debounce + async GetTags / PreviewMergeTag round-trip.
-    await this.page.waitForTimeout(400);
+    await this.page.locator(selectors.mergeTag.destination).fill(destName);
+    await expect(this.page.locator(selectors.mergeTag.preview)).not.toBeEmpty();
   }
 
-  /**
-   * Return the text content of all `.block.text-red-500` spans inside
-   * #merge-tag-preview (the blocker messages rendered by merge-tag-modal.js).
-   */
   async getMergeModalBlockers(): Promise<string[]> {
-    return this.page.evaluate(() => {
-      const spans = document.querySelectorAll('#merge-tag-preview span.block.text-red-500');
-      return Array.from(spans).map((s) => s.textContent || '');
-    });
+    return this.page.locator(selectors.mergeTag.blockers).allTextContents();
   }
 
   /**

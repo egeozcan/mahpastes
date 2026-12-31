@@ -44,6 +44,13 @@ export const selectors = {
     pluginAction: '#drawer-plugin-actions [data-global-action]',
   },
 
+  followShare: {
+    link: '#follow-share-string',
+    unreachable: '#follow-share-unreachable',
+    retryButton: '#follow-share-retry-btn',
+    localTag: '#follow-share-local-tag',
+  },
+
   // Upload
   upload: {
     fileInput: '#file-input',
@@ -54,6 +61,7 @@ export const selectors = {
   gallery: {
     container: '#gallery',
     clipCard: '#gallery > li:not([data-folder])',
+    expiringClipCard: '#gallery > li[data-id][data-expires-at]',
     clipCardByName: (name: string) => `#gallery > li[data-filename="${name.toLowerCase()}"]`,
     clipCardById: (id: string) => `#gallery > li[data-id="${id}"]`,
     clipCheckbox: '.clip-checkbox',
@@ -313,6 +321,13 @@ export const selectors = {
     autoArchive: '#auto-archive',
     saveButton: '#folder-modal-save',
     cancelButton: '#folder-modal-cancel',
+  },
+
+  // Tag merge dialog
+  mergeTag: {
+    destination: '#merge-tag-dest-input',
+    preview: '#merge-tag-preview',
+    blockers: '#merge-tag-preview span.block.text-red-500',
   },
 
   // Confirmation dialog

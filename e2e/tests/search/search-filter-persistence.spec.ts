@@ -115,15 +115,15 @@ test.describe('Search filter persistence after gallery operations', () => {
     const visibleBefore = await getVisibleClipFilenames(app);
     expect(visibleBefore).toEqual(['bravo-del.png']);
 
-    // Delete the visible clip
+    // The confirmation dialog closes before the gallery removes the card.
     await app.deleteClip('bravo-del.png');
+    await app.expectClipCount(2);
 
     // After deletion, the search input still says "bravo"
     const searchValue = await app.page.locator(selectors.header.searchInput).inputValue();
     expect(searchValue).toBe('bravo');
 
-    // No clips should match "bravo" anymore
-    // BUG: The remaining clips (alpha, charlie) become visible despite not matching
+    // The two remaining clips must still be hidden by the search.
     const visibleAfter = await getVisibleClipFilenames(app);
     expect(visibleAfter).toEqual([]);
   });

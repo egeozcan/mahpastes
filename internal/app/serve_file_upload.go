@@ -122,14 +122,10 @@ func (sm *ServeManager) handleFileUpload(w http.ResponseWriter, r *http.Request,
 		contentType = normalized
 	}
 	if contentType == "text/plain" || contentType == "" {
-		trimmed := strings.TrimSpace(string(data))
-		if strings.HasPrefix(trimmed, "<!DOCTYPE html") {
-			contentType = "text/html"
-		} else if isJSON(trimmed) {
-			contentType = "application/json"
-		} else if contentType == "" {
+		if contentType == "" {
 			contentType = "application/octet-stream"
 		}
+		contentType = detectTextType(data, contentType)
 	}
 
 	// Resolve target tag.

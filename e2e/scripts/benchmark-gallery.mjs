@@ -16,19 +16,11 @@ try {
   for (const path of ['dist/output.css', 'css/main.css', 'css/modals.css']) {
     await page.addStyleTag({ path: frontend(path) });
   }
-  for (const name of ['utils', 'roving-tabindex', 'tags', 'ui']) {
+  // Inject after the load event so app.js wires up the real DOM and viewer
+  // without running the startup requests.
+  for (const name of ['utils', 'wails-api', 'roving-tabindex', 'tags', 'ui', 'lightbox', 'modals', 'app']) {
     await page.addScriptTag({ path: frontend('js/' + name + '.js') });
   }
-  // Supply the globals normally created by app.js and its backend bindings.
-  await page.addScriptTag({ content: `
-    const gallery = document.getElementById('gallery'), selectedIds = new Set(), isViewingArchive = false;
-    const bulkToolbar = document.getElementById('bulk-toolbar'), selectedCountEl = document.createElement('span');
-    const bulkArchiveText = document.createElement('span'), selectAllCheckbox = document.getElementById('select-all-checkbox');
-    let allTags = [], activeTagFilters = [];
-    function getHiddenTags() { return []; }
-    function isFolderMode() { return false; }
-    function canDragOut() { return false; }
-  ` });
   const results = await page.evaluate(async () => {
     function medianMs(fn, n = 7) {
       fn();
@@ -78,6 +70,45 @@ try {
       '<label data-tag-name="folder-' + (i % 2500) + (i < 2500 ? '' : '/match') + '"></label>').join('');
     result.filter5000Ms = medianMs(() => filterTagRows(list, 'match'));
     if (list.querySelector('[style*="none"]')) throw Error('Missing ancestor');
+
+    delete gallery.querySelector;
+    selectedIds.clear();
+    updateBulkToolbar();
+
+    // Half the loaded cards expired while the window was hidden. Keep the
+    // library version stable so this measures patching, not fetching a page.
+    window.go = { main: { App: { GetLibraryVersion: async () => 1 } } };
+    _galleryLibraryVersion = 1;
+    _galleryView = { request: { mode: 'all' }, loaded: 500, total: 500, hasMore: false };
+    for (const card of gallery.querySelectorAll(':scope > li:nth-child(odd)')) {
+      card.dataset.expiresAt = new Date(0).toISOString();
+    }
+    window.__galleryRover = RovingTabindex.create({ container: gallery, itemSelector: ':scope > li', orientation: 'grid' });
+    const before = window.__galleryRenderSeq || 0;
+    const refocusStart = performance.now();
+    const outcome = await refocusGallery();
+    void gallery.offsetHeight;
+    result.expire250of500Ms = Number((performance.now() - refocusStart).toFixed(2));
+    result.expiryRenders = window.__galleryRenderSeq - before;
+    if (outcome !== 'patched' || gallery.childElementCount !== 250) throw Error('Wrong expiry result');
+    window.__galleryRover.destroy();
+    window.__galleryRover = null;
+
+    // Type a MIME type that keeps all cards visible. Exclude image decoding.
+    gallery.replaceChildren();
+    clearRenderedClips();
+    window.loadMediaForCard = () => {};
+    for (let id = 1; id <= 500; id++) {
+      await createClipCard({ id, filename: 'file-' + id + '.png', content_type: 'image/png' });
+    }
+    _galleryView.loaded = _galleryView.total = 500;
+    result.search500ImagesMs = medianMs(() => {
+      for (const query of ['i', 'im', 'ima', 'imag', 'image', 'image/', 'image/p', 'image/pn', 'image/png', '']) {
+        searchInput.value = query;
+        applySearchFilter();
+      }
+      void gallery.offsetHeight;
+    });
     return result;
   });
   if (errors.length) throw errors[0];

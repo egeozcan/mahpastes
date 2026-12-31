@@ -95,7 +95,7 @@ func TestDescendantLookupsAreExact(t *testing.T) {
 	app := &App{db: newServerTestDB(t)}
 	ids := insertTagNames(t, app, "my_tag", "my_tag/c", "my-tag/child", "MY_TAG/x")
 
-	got, err := app.getDescendantTagIDs(ids["my_tag"])
+	got, err := app.getDescendantTagIDs(t.Context(), ids["my_tag"])
 	if err != nil {
 		t.Fatal(err)
 	}

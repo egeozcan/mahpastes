@@ -75,6 +75,135 @@ func TestQuickPasteSearch(t *testing.T) {
 	}
 }
 
+// The newest visible page only bounds the work. Older pins, usage and
+// timestamps that sort differently as strings must still reach the picker.
+func TestQuickPasteOpenBeyondNewestPage(t *testing.T) {
+	a := quickLibrary(t)
+	root := createTestTag(t, a.db, "private", "#111111")
+	child := createTestTag(t, a.db, "private/work", "#111111")
+	if err := a.SetHiddenTags([]int64{root}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 100)
+		INSERT INTO clips(id, filename, content_type, data, created_at)
+		SELECT i, printf('clip-%d',i), 'text/plain', X'61', '2026-01-01 12:00:00' FROM n;
+		UPDATE clips SET created_at='2026-01-01 06:00:00-08:00' WHERE id=1;
+		UPDATE clips SET created_at=NULL WHERE id=2;
+		UPDATE clips SET created_at='2026-01-01 12:00:00.100' WHERE id=4;
+		UPDATE clips SET created_at='2026-01-01 12:00:00.800' WHERE id>=94;
+		UPDATE clips SET is_archived=1 WHERE id IN (95,96);
+		UPDATE clips SET expires_at='2001-01-01' WHERE id IN (97,98);
+		INSERT INTO quick_paste(clip_id,slot,uses,last_used) VALUES
+			(2,4,0,0), (3,NULL,3,0), (95,1,0,0), (97,2,0,0), (99,3,0,0);
+		INSERT INTO clip_tags(clip_id,tag_id) VALUES(99,?),(100,?);`, child, root); err != nil {
+		t.Fatal(err)
+	}
+	rows := qpSearch(t, a, "")
+	// Newest, eligible pin, a three-hour boost, 14:00 UTC, then all
+	// the noon clips tied to the second and ordered by descending ID.
+	want := []int64{94, 2, 3, 1}
+	for id := int64(93); len(want) < QuickPasteLimit+1; id-- {
+		want = append(want, id)
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d", len(rows), len(want))
+	}
+	for i, id := range want {
+		if rows[i].ID != id {
+			t.Fatalf("picker row %d: got %d, want %d", i, rows[i].ID, id)
+		}
+	}
+	if _, err := a.db.Exec("UPDATE clips SET is_archived=1 WHERE id<94"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := qpSearch(t, a, ""); len(rows) != 1 || rows[0].ID != 94 {
+		t.Fatalf("a short page must still exclude hidden and expired pins: %+v", rows)
+	}
+}
+
+func TestQuickPasteRevisionIndexes(t *testing.T) {
+	a := quickLibrary(t)
+	checkQuery := func(query string, args ...any) {
+		t.Helper()
+		if past := clipsColumnsReadPastBlob(t, a.db, query, args...); len(past) != 0 {
+			t.Errorf("revision query reads past blob: %v\n%s", past, query)
+		}
+		if plan := listingPlan(t, a.db, query, args...); !strings.Contains(plan, clipHashIndex+" (content_hash=? AND id=?)") {
+			t.Errorf("expected a hash and ID seek:\n%s\n%s", query, plan)
+		}
+	}
+	check := func() {
+		t.Helper()
+		for _, hash := range []string{"h0", ""} {
+			clip := QuickPasteClip{ID: 1, Hash: hash, Name: "same", Type: "text/plain"}
+			for _, withData := range []bool{false, true} {
+				query, args := clip.revisionQuery(withData, 8192)
+				checkQuery(query, args...)
+			}
+		}
+		checkQuery(recordQuickPasteSQL, 1, "h0")
+		checkQuery(reclaimQuickPasteSlotsSQL, `{"1":"h0"}`)
+	}
+	check()
+	if _, err := a.db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 300)
+		INSERT INTO clips(id, filename, content_type, data, content_hash)
+		SELECT i, 'same', 'text/plain', zeroblob(CASE WHEN i%2=0 THEN 8 ELSE 16384 END), 'h0' FROM n;
+		ANALYZE;`); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestQuickPastePayloadRechecksSize(t *testing.T) {
+	a := quickLibrary(t)
+	qpInsert(t, a, "same", "text/plain", "other")
+	id := qpInsert(t, a, "same", "text/plain", "chosen")
+	clip := qpSearch(t, a, "")[0]
+	// Simulate growth with an unchanged hash to isolate the SQL size guard.
+	if _, err := a.db.Exec("UPDATE clips SET data=zeroblob(8192) WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int64{clip.Size, 8192} {
+		clip.Size = size
+		var data []byte
+		if err := clip.read(t.Context(), a.db, &data, 64); !errors.Is(err, ErrQuickPasteChanged) || data != nil {
+			t.Fatalf("displayed size %d: read %d bytes, err %v", size, len(data), err)
+		}
+	}
+}
+
+func TestQuickPasteUnnamedClips(t *testing.T) {
+	a := quickLibrary(t)
+	if _, err := a.db.Exec(`INSERT INTO clips(filename,content_type,data,content_hash)
+		VALUES(NULL,'text/plain',X'61','hash'),('','text/plain',X'61','hash'),
+			(NULL,'text/plain',X'61',NULL),('','text/plain',X'61','')`); err != nil {
+		t.Fatal(err)
+	}
+	rows := qpSearch(t, a, "")
+	if len(rows) != 4 {
+		t.Fatal(rows)
+	}
+	for _, row := range rows {
+		if data, _, err := a.QuickPastePayload(t.Context(), row); err != nil || string(data) != "a" {
+			t.Fatalf("unnamed payload: %q, %v", data, err)
+		}
+		if err := a.RecordQuickPaste(row); err != nil {
+			t.Fatal(err)
+		}
+		row.Name = "changed"
+		if err := a.CheckQuickPaste(t.Context(), row); !errors.Is(err, ErrQuickPasteChanged) {
+			t.Fatalf("name mismatch: %v", err)
+		}
+	}
+	// Usage has always required the stored hash to equal the displayed
+	// string. A legacy NULL hash is readable but earns no usage record.
+	if n := scalarInt(t, a.db, "SELECT count(*) FROM quick_paste WHERE uses=1"); n != 3 {
+		t.Fatalf("got %d usage records, want 3", n)
+	}
+}
+
 func TestQuickPasteVisibilityAndRevision(t *testing.T) {
 	a := quickLibrary(t)
 	id := qpInsert(t, a, "private", "text/plain", "secret")
@@ -157,5 +286,57 @@ func TestQuickPasteSlotsAndRanking(t *testing.T) {
 	pin(12)
 	if pick(11).Slot != 1 || pick(12).Slot != 4 {
 		t.Fatal(qpSearch(t, a, ""))
+	}
+	root := createTestTag(t, a.db, "private", "#111111")
+	child := createTestTag(t, a.db, "private/work", "#111111")
+	if _, err := a.db.Exec("INSERT INTO clip_tags VALUES(3,?)", child); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetHiddenTags([]int64{root}); err != nil {
+		t.Fatal(err)
+	}
+	pin(2)
+	if err := a.SetHiddenTags(nil); err != nil {
+		t.Fatal(err)
+	}
+	if pick(2).Slot != 3 || pick(3).Slot != 0 || pick(10).Slot != 2 {
+		t.Fatal("hidden slot was not reclaimed in place")
+	}
+}
+
+func TestQuickPastePinRechecksDisplayedSlots(t *testing.T) {
+	a := quickLibrary(t)
+	root := createTestTag(t, a.db, "private", "#111111")
+	child := createTestTag(t, a.db, "private/work", "#111111")
+	if _, err := a.db.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 7)
+		INSERT INTO clips(id, filename, content_type, data, content_hash)
+		SELECT i, CASE WHEN i=2 THEN 'other' ELSE 'shown' END, 'text/plain', X'61', 'same' FROM n;
+		INSERT INTO quick_paste(clip_id,slot) SELECT id,id FROM clips WHERE id<=6;
+		INSERT INTO clip_tags(clip_id,tag_id) VALUES(5,?)`, child); err != nil {
+		t.Fatal(err)
+	}
+	rows := qpSearch(t, a, "shown")
+	if len(rows) != 6 || rows[5].ID != 7 {
+		t.Fatal(rows)
+	}
+	// Pins 1–3 stay visible, even though 2 was filtered and 3 changed.
+	// Pins 4–6 have matching hashes but have become unavailable.
+	if _, err := a.db.Exec(`
+		UPDATE clips SET content_hash='new' WHERE id=3;
+		UPDATE clips SET expires_at='2001-01-01' WHERE id=4;
+		UPDATE clips SET is_archived=1 WHERE id=6`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetHiddenTags([]int64{root}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.QuickPastePin(t.Context(), rows[5], rows...); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range []int{1, 2, 3, 0, 0, 0, 4} {
+		if got := scalarInt(t, a.db, "SELECT coalesce(slot,0) FROM quick_paste WHERE clip_id=?", id+1); got != want {
+			t.Errorf("clip %d: slot %d, want %d", id+1, got, want)
+		}
 	}
 }

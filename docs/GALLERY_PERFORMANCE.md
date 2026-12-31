@@ -2,6 +2,9 @@
 
 12 December 2026 · Baseline `01a768d` · macOS 15.6.1, Apple M4 Pro, Go 1.26.11
 
+The [30 December follow-up](LIBRARY_PERFORMANCE.md) covers gallery updates,
+Quick Paste, imports, File Provider and the new hash index.
+
 The largest delay was counting clips for the folder grid. One request for 200
 folder counts took 2.11 seconds. It now takes 20 ms. Loading the first page
 of a library with ten hidden tag trees fell from 279 ms to 8.4 ms. Both

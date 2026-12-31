@@ -759,19 +759,21 @@ func TestReadImportFileRejectsOversizeWithoutTruncating(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	fd, info, err := readImportFile(p)
+	data, info, err := readImportFile(p)
 	if err != nil {
 		t.Fatalf("readImportFile: %v", err)
 	}
 	if info == nil || info.Size() != 1024 {
 		t.Fatalf("info = %+v, want a 1024-byte regular file", info)
 	}
-	decoded, err := base64.StdEncoding.DecodeString(fd.Data)
-	if err != nil {
-		t.Fatalf("decode: %v", err)
+	if len(data) != 1024 {
+		t.Errorf("read %d bytes, want 1024", len(data))
 	}
-	if len(decoded) != 1024 {
-		t.Errorf("read %d bytes, want 1024", len(decoded))
+	if err := os.Truncate(p, maxImportFileBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readImportFile(p); err == nil {
+		t.Fatal("accepted file over the import limit")
 	}
 }
 
@@ -1068,5 +1070,58 @@ func TestImportApplyStillDeletesAnUnchangedReviewedFile(t *testing.T) {
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
 		t.Error("file should have been deleted")
+	}
+}
+
+// A local import must store exactly the bytes reviewed, including empty
+// files, even though its payload no longer goes through a Wails FileData.
+func TestLocalImportsMatchUpload(t *testing.T) {
+	app, root, cleanup := applyFixture(t)
+	defer cleanup()
+	w := &WatcherManager{app: app}
+	files := map[string]string{
+		"empty.bin":  "",
+		"binary.bin": "\x00\xff\x80\n\x00",
+		"note.MD":    "# Title",
+	}
+	for name, content := range files {
+		writeFile(t, root, name, content)
+	}
+	if _, err := app.StartImportSession(root, false); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		path := filepath.Join(root, name)
+		review, err := app.ImportInspect(name)
+		if err != nil || review.Error != "" {
+			t.Fatalf("inspect %s: %+v, %v", name, review, err)
+		}
+		result, err := app.ImportApply([]ImportDecision{{RelPath: name, Action: ImportActionImport}})
+		if err != nil || result.Imported != 1 {
+			t.Fatalf("apply %s: %+v, %v", name, result, err)
+		}
+		watchID, _, err := w.importFile(path, &WatchedFolder{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := app.ReadFileFromPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uploadID, err := app.UploadFileAndGetID(*file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{result.Results[0].ClipID, watchID, uploadID} {
+			var data []byte
+			var hash, filename, contentType string
+			if err := app.db.QueryRow("SELECT data, content_hash, filename, content_type FROM clips WHERE id = ?", id).
+				Scan(&data, &hash, &filename, &contentType); err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != content || hash != review.ContentHash || filename != name || contentType != review.ContentType {
+				t.Errorf("clip %d = %q, %q, %q, %x. Review %+v", id, hash, filename, contentType, data, review)
+			}
+		}
 	}
 }

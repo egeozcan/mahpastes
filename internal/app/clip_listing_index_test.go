@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"go-clipboard/internal/fileprovider"
 )
 
 // clipsColumnsReadPastBlob runs EXPLAIN on query and returns the clips
@@ -112,14 +114,70 @@ func TestGalleryTagAccessPaths(t *testing.T) {
 	defer db.Close()
 	a := &App{db: db}
 	ids := insertTagNames(t, a, "work", "work/sub", "hidden", "hidden/sub")
-	q := a.buildClipListQuery(false, []int64{ids["work"]}, []int64{ids["hidden"]}, "", "", true, nil, false)
-	plan := listingPlan(t, db, countClipsSQL(q.where), q.args...)
-	if strings.Count(plan, "idx_clip_tags_tag") < 2 || strings.Contains(plan, "CORRELATED") {
-		t.Errorf("expected tag-first lookups for both filters:\n%s", plan)
+	plan := listingPlan(t, db, clipFilterTagsSQL, "[1,3]", true, "[1,3]")
+	if !strings.Contains(plan, "name>? AND name<?") {
+		t.Errorf("expected an indexed range for each subtree:\n%s", plan)
+	}
+	// Both a single expanded filter and a large intersection should look
+	// up memberships by tag, as should the hidden subtree in either case.
+	for _, n := range []int{1, 1200} {
+		active := make([]int64, n)
+		active[0] = ids["work"]
+		for i := 1; i < n; i++ {
+			active[i] = int64(i + 10)
+		}
+		scope, err := a.buildClipFilterScope(t.Context(), clipTagFilters{active: active, hidden: []int64{ids["hidden"]}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := scope.listQuery(false, "", "", nil, false)
+		plan = listingPlan(t, db, countClipsSQL(q.where), q.args...)
+		if strings.Count(plan, "idx_clip_tags_tag") < 2 || strings.Contains(plan, "CORRELATED") {
+			t.Errorf("%d active tags: expected tag-first lookups for both filters:\n%s", n, plan)
+		}
 	}
 	plan = listingPlan(t, db, descendantClipCountsSQL(2), ids["work"], ids["hidden"], 0)
 	if !strings.Contains(plan, "idx_clip_tags_tag") || !strings.Contains(plan, "name>? AND name<?") {
 		t.Errorf("expected indexed subtree and tag membership lookups:\n%s", plan)
+	}
+}
+
+// A window count with no order forces SQLite to sort the matching rows
+// again. In created order the listing index can serve both passes.
+func TestCountedGalleryPagesReuseIndexOrder(t *testing.T) {
+	a := recordingLibrary(t)
+	mustExecSQL(t, a.db, "DELETE FROM clip_tags WHERE clip_id > 300")
+	for _, dir := range []string{"asc", "desc"} {
+		for _, tc := range []struct {
+			q           clipListQuery
+			first, last int64
+		}{
+			{clipFilterScope{}.listQuery(false, "created", dir, nil, true), 301, 501},
+			{clipFilterScope{}.listQuery(false, "created", dir, &clipSearchSpec{Query: "clip"}, false), 1, 501},
+			{folderClipScope(1, nil).listQuery(false, "created", dir, nil, false), 1, 300},
+		} {
+			// The outer join may reorder the 50 returned rows. Check only
+			// the inner pass, where a sort would scale with the library.
+			q := tc.q
+			q.pageOrder = ""
+			plan := listingPlan(t, a.db, clipPageSQL(q, 10, 50), q.args...)
+			if strings.Contains(plan, "TEMP B-TREE FOR ORDER BY") {
+				t.Errorf("created %s: expected index order for %s:\n%s", dir, q.where, plan)
+			}
+			page, total, _, err := a.queryClipPreviewsCountedCtx(t.Context(), tc.q, 10, 50)
+			if err != nil || len(page) != 50 || total != int(tc.last-tc.first+1) {
+				t.Fatalf("created %s: page of %d, total %d, error %v", dir, len(page), total, err)
+			}
+			for i, clip := range page {
+				want := tc.first + int64(i+10)
+				if dir == "desc" {
+					want = tc.last - int64(i+10)
+				}
+				if clip.ID != want {
+					t.Fatalf("created %s: row %d has id %d, want %d", dir, i, clip.ID, want)
+				}
+			}
+		}
 	}
 }
 
@@ -133,7 +191,7 @@ func TestClipListingUsesCoveringIndex(t *testing.T) {
 
 	for _, sortField := range []string{"created", "name", "type", "size"} {
 		for _, dir := range []string{"desc", "asc"} {
-			q := a.buildClipListQuery(false, nil, nil, sortField, dir, true, nil, false)
+			q := clipFilterScope{}.listQuery(false, sortField, dir, nil, false)
 			joined := listingPlan(t, a.db, clipPageSQL(q, 0, 50), q.args...)
 			if sortField == "created" && strings.Contains(joined, "TEMP B-TREE FOR ORDER BY") {
 				t.Errorf("created %s: should page in index order without a sort:\n%s", dir, joined)
@@ -203,18 +261,24 @@ func TestClipListingQueriesNeverReadPastBlob(t *testing.T) {
 		name string
 		q    clipListQuery
 	}
+	var all clipFilterScope
+	filtered, err := a.buildClipFilterScope(t.Context(), clipTagFilters{active: []int64{parent.ID}, hidden: []int64{hidden.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := folderClipScope(parent.ID, []int64{child.ID})
 	var listings []listing
 	for _, sortField := range []string{"created", "name", "type", "size"} {
 		for _, dir := range []string{"desc", "asc"} {
 			tag := fmt.Sprintf("%s/%s", sortField, dir)
 			listings = append(listings,
-				listing{"all " + tag, a.buildClipListQuery(false, nil, nil, sortField, dir, true, nil, false)},
-				listing{"filtered " + tag, a.buildClipListQuery(false, []int64{parent.ID}, []int64{hidden.ID}, sortField, dir, true, nil, false)},
-				listing{"folder " + tag, a.buildClipListQuery(true, []int64{parent.ID}, []int64{child.ID}, sortField, dir, false, nil, false)},
-				listing{"untagged " + tag, a.buildClipListQuery(false, nil, nil, sortField, dir, false, nil, true)},
-				listing{"search " + tag, a.buildClipListQuery(false, nil, nil, sortField, dir, true, &clipSearchSpec{Query: "rep"}, false)},
-				listing{"content search " + tag, a.buildClipListQuery(false, nil, nil, sortField, dir, true, &clipSearchSpec{Query: "rep", InContent: true}, false)},
-				listing{"indexed search " + tag, a.buildClipListQuery(false, []int64{parent.ID}, []int64{hidden.ID}, sortField, dir, true, &clipSearchSpec{Query: "rep", InContent: true, Indexed: true}, false)},
+				listing{"all " + tag, all.listQuery(false, sortField, dir, nil, false)},
+				listing{"filtered " + tag, filtered.listQuery(false, sortField, dir, nil, false)},
+				listing{"folder " + tag, folder.listQuery(true, sortField, dir, nil, false)},
+				listing{"untagged " + tag, all.listQuery(false, sortField, dir, nil, true)},
+				listing{"search " + tag, all.listQuery(false, sortField, dir, &clipSearchSpec{Query: "rep"}, false)},
+				listing{"content search " + tag, all.listQuery(false, sortField, dir, &clipSearchSpec{Query: "rep", InContent: true}, false)},
+				listing{"indexed search " + tag, filtered.listQuery(false, sortField, dir, &clipSearchSpec{Query: "rep", InContent: true, Indexed: true}, false)},
 			)
 		}
 	}
@@ -291,16 +355,16 @@ func TestClipSideQueriesNeverReadPastBlob(t *testing.T) {
 	defer cleanup()
 
 	scope := clipFilterScope{effectiveHidden: []int64{3}}
-	conditions, args := scope.conditions(false, true)
-	where := strings.Join(conditions, " AND ")
+	hiddenQuery, args := scope.hiddenClipInfoQuery(false)
 	queries := []struct {
 		name string
 		sql  string
 		args []interface{}
 	}{
+		{"startup expiry check", legacyExpiriesSQL, nil},
+		{"duplicate groups", duplicateGroupsSQL, nil},
 		{"descendant counts", descendantClipCountsSQL(2), []interface{}{1, 2, 0}},
-		{"hidden count", hiddenClipCountSQL(where), args},
-		{"hidden tag names", hiddenClipTagsSQL(where, "?"), append(args, 3)},
+		{"hidden clip count and tag names", hiddenQuery, args},
 		{"markdown untagged", markdownUntaggedCandidatesSQL, []interface{}{"a.png", 9}},
 		{"markdown tagged", markdownTaggedCandidatesSQL, []interface{}{"docs", "a.png", 9}},
 		{"filename match untagged", findClipsByFilenameSQL("?, ?", false), []interface{}{"a.png", "b.png"}},
@@ -332,6 +396,9 @@ func TestClipSideQueriesNeverReadPastBlob(t *testing.T) {
 			}{l.name + " page", page, append(append([]interface{}{}, l.args...), 50, 0)})
 	}
 	check := func(stage string) {
+		if plan := listingPlan(t, a.db, duplicateGroupsSQL); strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("duplicate groups (%s) use a temporary sort: %s", stage, plan)
+		}
 		for _, q := range queries {
 			if past := clipsColumnsReadPastBlob(t, a.db, q.sql, q.args...); len(past) > 0 {
 				t.Errorf("%s (%s) reads %v through the clips table", q.name, stage, past)
@@ -351,4 +418,43 @@ func TestClipSideQueriesNeverReadPastBlob(t *testing.T) {
 	check("after ANALYZE")
 	reanalyzeAllLive(t, a)
 	check("after ANALYZE, nothing archived or expiring")
+}
+
+// The portable provider also runs on standalone schemas without the app's
+// indexes. Check its actual polling statement against the production schema.
+func TestProviderExpirySweepNeverReadsPastBlob(t *testing.T) {
+	a := recordingLibrary(t)
+	if _, err := a.db.Exec("UPDATE clips SET expires_at = datetime('now', '+1 day') WHERE id%2 = 0"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fileprovider.Open(t.Context(), a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetRecordedStatements()
+	if _, err := store.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	recordedMu.Lock()
+	var sweep string
+	for _, stmt := range recordedStatements {
+		if strings.Contains(stmt, "expires_at") {
+			sweep = stmt
+			break
+		}
+	}
+	recordedMu.Unlock()
+	if sweep == "" {
+		t.Fatal("no expiry check during idle sync")
+	}
+	check := func(stage string) {
+		if past := clipsColumnsReadPastBlob(t, a.db, sweep); len(past) > 0 {
+			t.Errorf("%s: provider poll reads %v through the clips table", stage, past)
+		}
+	}
+	check("before ANALYZE")
+	if _, err := a.db.Exec("ANALYZE"); err != nil {
+		t.Fatal(err)
+	}
+	check("after ANALYZE")
 }

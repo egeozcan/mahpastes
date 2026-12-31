@@ -1182,9 +1182,9 @@ func (w *WatcherManager) matchesFilter(filePath string, folder *WatchedFolder) b
 // the restore epoch read before the clip was inserted (see
 // removeImportedSource).
 func (w *WatcherManager) importFile(filePath string, folder *WatchedFolder) (int64, uint64, error) {
-	fileData, err := w.app.ReadFileFromPath(filePath)
+	data, err := os.ReadFile(filePath)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, fmt.Errorf("failed to read file: %w", err)
 	}
 
 	// Emit watch:file_detected event before import
@@ -1197,7 +1197,7 @@ func (w *WatcherManager) importFile(filePath string, folder *WatchedFolder) (int
 
 	// Upload and get the clip ID
 	epoch := w.app.currentRestoreEpoch()
-	clipID, err := w.app.UploadFileAndGetID(*fileData)
+	clipID, err := w.app.uploadFile(newClipUpload(filepath.Base(filePath), fileContentType(filePath), data))
 	if err != nil {
 		return 0, 0, err
 	}

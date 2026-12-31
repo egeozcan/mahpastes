@@ -288,9 +288,16 @@ work in the writer's own transaction. Existing `content_hash` is not trusted as
 a version because some direct SQL writers do not update it. Rolled-back writes
 leave no revisions or change events.
 
+A membership change queues only the affected clip. Moving a membership
+between clips queues both IDs. A tag rename or hidden-tag change can affect
+an entire tree, so those operations still queue the full projection.
+
 The worker polls once per second, handling at most 256 dirty IDs per write
 transaction. Projection changes, immutable journal events and dirty consumption
 commit atomically. Queries also catch up before enumeration/change reads.
+The expiry check queues each projected clip once, including clips with
+several aliases. An index on `fp_changes.created` lets journal pruning skip
+recent entries.
 Notifications signal root, Active, Archive, Tags, individual tag folders and
 the working set; they are hints, not the source of truth.
 
