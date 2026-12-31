@@ -20,9 +20,10 @@ test.describe('Two-Way P2P Tag Sync', () => {
     // 1. Seed Peer A with root tag, subtag, and an existing text clip BEFORE starting sync.
     await app.createTag('sync-work');
     await app.createTag('sync-work/notes');
-    const existingFile = await createTempFile(Buffer.from('hello from A'), 'txt', 'intro.txt');
+    const existingFile = await createTempFile(Buffer.from('hello from A'), 'txt');
+    const existingName = existingFile.split('/').pop()!;
     await app.uploadFile(existingFile);
-    await app.addTagToClip('intro.txt', 'sync-work/notes');
+    await app.addTagToClip(existingName, 'sync-work/notes');
 
     // Start two-way sync via unified Create modal.
     const { inviteString, syncID: syncIDA } = await app.startSync('sync-work');
@@ -40,54 +41,55 @@ test.describe('Two-Way P2P Tag Sync', () => {
           const clips: any[] = await secondary.app.page.evaluate(() =>
             (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc'),
           );
-          return clips.find((c) => c.filename === 'intro.txt') || null;
+          return clips.find((c) => c.filename === existingName) || null;
         },
         { timeout: 90000, intervals: [1000, 2000, 3000] },
       ).not.toBeNull();
 
-      const tagsOnB: string[] = await secondary.app.page.evaluate(async () => {
+      const tagsOnB: string[] = await secondary.app.page.evaluate(async (fn) => {
         const clips: any[] = await (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc');
-        const c = clips.find((x) => x.filename === 'intro.txt');
+        const c = clips.find((x) => x.filename === fn);
         if (!c) return [];
         const tags: any[] = await (window as any).go.main.App.GetClipTags(c.id);
         return tags.map((t) => t.name);
-      });
+      }, existingName);
       expect(tagsOnB).toEqual(['remote/work/notes']);
 
       // 3. Two-way create: Peer B uploads a clip in remote/work -> appears on Peer A.
-      const fromBFile = await createTempFile(Buffer.from('created on B'), 'txt', 'from-b.txt');
+      const fromBFile = await createTempFile(Buffer.from('created on B'), 'txt');
+      const fromBName = fromBFile.split('/').pop()!;
       await secondary.app.uploadFile(fromBFile);
-      await secondary.app.addTagToClip('from-b.txt', 'remote/work');
+      await secondary.app.addTagToClip(fromBName, 'remote/work');
 
       await expect.poll(
         async () => {
           const clips: any[] = await app.page.evaluate(() =>
             (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc'),
           );
-          return clips.some((c) => c.filename === 'from-b.txt');
+          return clips.some((c) => c.filename === fromBName);
         },
         { timeout: 30000, intervals: [500, 1000, 2000] },
       ).toBe(true);
 
-      // 4. Offline conflict copy: pause sync on B, edit intro.txt on both A and B, resume B.
+      // 4. Offline conflict copy: pause sync on B, edit existing clip on both A and B, resume B.
       const statusB = await secondary.app.getShareStatus();
       const syncIDB = statusB.syncs[0].id;
       await secondary.app.page.evaluate((id) => (window as any).go.main.ShareService.PauseSync(id), syncIDB);
 
-      await app.page.evaluate(async () => {
+      await app.page.evaluate(async (fn) => {
         const clips: any[] = await (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc');
-        const c = clips.find((x) => x.filename === 'intro.txt');
-        await (window as any).go.main.App.UpdateClipData(c.id, 'text/plain', btoa('edit from A'), 'intro.txt');
-      });
-      await secondary.app.page.evaluate(async () => {
+        const c = clips.find((x) => x.filename === fn);
+        await (window as any).go.main.App.UpdateClipData(c.id, 'text/plain', btoa('edit from A'), fn);
+      }, existingName);
+      await secondary.app.page.evaluate(async (fn) => {
         const clips: any[] = await (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc');
-        const c = clips.find((x) => x.filename === 'intro.txt');
-        await (window as any).go.main.App.UpdateClipData(c.id, 'text/plain', btoa('edit from B'), 'intro.txt');
-      });
+        const c = clips.find((x) => x.filename === fn);
+        await (window as any).go.main.App.UpdateClipData(c.id, 'text/plain', btoa('edit from B'), fn);
+      }, existingName);
 
       await secondary.app.page.evaluate((id) => (window as any).go.main.ShareService.ResumeSync(id), syncIDB);
 
-      // Both peers converge to a conflict copy of intro.txt.
+      // Both peers converge to a conflict copy.
       await expect.poll(
         async () => {
           const clipsA: any[] = await app.page.evaluate(() =>
@@ -103,18 +105,18 @@ test.describe('Two-Way P2P Tag Sync', () => {
         { timeout: 30000, intervals: [500, 1000, 2000] },
       ).toBe(true);
 
-      // 5. Two-way delete: A deletes from-b.txt -> removed on B.
-      await app.page.evaluate(async () => {
+      // 5. Two-way delete: A deletes fromBName -> removed on B.
+      await app.page.evaluate(async (fn) => {
         const clips: any[] = await (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc');
-        const c = clips.find((x) => x.filename === 'from-b.txt');
+        const c = clips.find((x) => x.filename === fn);
         if (c) await (window as any).go.main.App.DeleteClip(c.id);
-      });
+      }, fromBName);
       await expect.poll(
         async () => {
           const clips: any[] = await secondary.app.page.evaluate(() =>
             (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc'),
           );
-          return clips.some((c) => c.filename === 'from-b.txt');
+          return clips.some((c) => c.filename === fromBName);
         },
         { timeout: 30000, intervals: [500, 1000, 2000] },
       ).toBe(false);
@@ -124,7 +126,7 @@ test.describe('Two-Way P2P Tag Sync', () => {
       const remainingOnB: any[] = await secondary.app.page.evaluate(() =>
         (window as any).go.main.App.GetClips(false, [], [], 'date', 'desc'),
       );
-      expect(remainingOnB.some((c) => c.filename === 'intro.txt')).toBe(true);
+      expect(remainingOnB.some((c) => c.filename === existingName)).toBe(true);
     } finally {
       await secondary.cleanup();
       await app.stopSync(syncIDA);

@@ -290,6 +290,8 @@ type SyncStateBatchMsg struct {
 	BatchMaxRev uint64            `cbor:"batch_max_rev"`
 	More        bool              `cbor:"more"`
 	FullScan    bool              `cbor:"full_scan,omitempty"`
+	Live        bool              `cbor:"live,omitempty"`
+	StateDigest *[32]byte         `cbor:"state_digest,omitempty"`
 }
 
 type SyncRequestFullScanMsg struct {

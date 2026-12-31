@@ -507,9 +507,15 @@ func (a *App) Bootstrap(ctx context.Context, opts BootstrapOptions) error {
 		a.thumbCache = tc
 	}
 
-	startCleanupJobWithSync(ctx, a.db, a.tempStore, a.thumbCache, func(refs []SyncClipRef) {
-		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(refs) })
-	})
+	startCleanupJobWithSync(ctx, a.db, a.tempStore, a.thumbCache,
+		func() func() {
+			a.backupRestoreMu.RLock()
+			return a.backupRestoreMu.RUnlock
+		},
+		func(refs []SyncClipRef) {
+			a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(refs) })
+		},
+	)
 
 	a.searchIndex = newSearchIndex(a.db)
 	a.searchIndex.start(ctx)
@@ -600,9 +606,43 @@ func (a *App) wirePluginHostFuncs(pm *plugin.Manager) {
 			Color: tag.Color,
 		}, nil
 	})
-	pm.SetTagMutationFuncs(a.addTagToClipFromPlugin, a.RemoveTagFromClip, a.DeleteTag)
-	pm.SetTagUpdateFunc(a.UpdateTag)
+	pm.SetTagMutationFuncs(a.addTagToClipFromPlugin, a.RemoveTagFromClip, a.deleteTagFromPlugin)
+	pm.SetTagUpdateFunc(a.updateTagFromPlugin)
 	pm.SetClipsDeletedFunc(a.dropTempFilesOfPluginDeletedClips)
+	pm.SetClipsSyncFuncs(
+		func(ids []int64) (func(bool), error) {
+			if !a.backupRestoreMu.TryRLock() {
+				return nil, errRestoreInProgress
+			}
+			refs := a.captureSyncClipRefsLocked(ids)
+			return func(deleted bool) {
+				if deleted && len(refs) > 0 {
+					a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(refs) })
+				}
+				a.backupRestoreMu.RUnlock()
+			}, nil
+		},
+		func(ids []int64) {
+			idsCopy := append([]int64(nil), ids...)
+			a.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged(idsCopy) })
+		},
+	)
+}
+
+func (a *App) deleteTagFromPlugin(tagID int64) error {
+	if !a.backupRestoreMu.TryRLock() {
+		return errRestoreInProgress
+	}
+	a.backupRestoreMu.RUnlock()
+	return a.DeleteTag(tagID)
+}
+
+func (a *App) updateTagFromPlugin(id int64, name, color string) error {
+	if !a.backupRestoreMu.TryRLock() {
+		return errRestoreInProgress
+	}
+	a.backupRestoreMu.RUnlock()
+	return a.UpdateTag(id, name, color)
 }
 
 // errRestoreInProgress is what a plugin's tags.add_to_clip returns while a
@@ -889,13 +929,20 @@ func (a *App) spawnSyncHook(fn func(*SyncManager)) {
 	}()
 }
 
-// captureSyncClipRefs snapshots (sync_row_id, item_uid) for clipIDs before a
-// local DELETE FROM clips triggers ON DELETE SET NULL on sync_items.
-func (a *App) captureSyncClipRefs(clipIDs []int64) []SyncClipRef {
-	if a.shareManager == nil || a.shareManager.Sync() == nil {
+// captureSyncClipRefsLocked snapshots (sync_row_id, item_uid) for clipIDs
+// before a local DELETE FROM clips triggers ON DELETE SET NULL on sync_items.
+// Caller MUST hold a.backupRestoreMu.RLock() so RestoreBackup cannot swap
+// a.shareManager concurrently or apply pre-restore refs to a restored library.
+func (a *App) captureSyncClipRefsLocked(clipIDs []int64) []SyncClipRef {
+	sm := a.shareManager
+	if sm == nil {
 		return nil
 	}
-	return a.shareManager.Sync().CaptureSyncClipRefs(clipIDs)
+	syncMgr := sm.Sync()
+	if syncMgr == nil {
+		return nil
+	}
+	return syncMgr.CaptureSyncClipRefs(clipIDs)
 }
 
 func (a *App) makeSyncCallbacks() SyncCallbacks {
@@ -2432,7 +2479,15 @@ func (a *App) RenameClip(id int64, newFilename string) error {
 
 // DeleteClip deletes a clip by ID
 func (a *App) DeleteClip(id int64) error {
-	syncRefs := a.captureSyncClipRefs([]int64{id})
+	a.backupRestoreMu.RLock()
+	var releaseRestore func()
+	releaseRestore = func() {
+		a.backupRestoreMu.RUnlock()
+		releaseRestore = func() {}
+	}
+	defer func() { releaseRestore() }()
+
+	syncRefs := a.captureSyncClipRefsLocked([]int64{id})
 	// Get tag IDs before deleting (to clean up orphaned tags)
 	rows, err := a.db.Query("SELECT tag_id FROM clip_tags WHERE clip_id = ?", id)
 	if err != nil {
@@ -2458,6 +2513,12 @@ func (a *App) DeleteClip(id int64) error {
 	if err != nil {
 		return fmt.Errorf("failed to delete clip: %w", err)
 	}
+	if len(syncRefs) > 0 {
+		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(syncRefs) })
+	}
+	// Release backupRestoreMu before orphan cleanup and plugin events (re-entrancy).
+	releaseRestore()
+
 	if err := a.deleteTempFilesForClipIDs([]int64{id}); err != nil {
 		log.Printf("Warning: failed to clean temp file for clip %d: %v", id, err)
 	}
@@ -2470,9 +2531,6 @@ func (a *App) DeleteClip(id int64) error {
 	// Emit plugin event
 	if a.pluginManager != nil {
 		a.emitPluginEvent("clip:deleted", id)
-	}
-	if len(syncRefs) > 0 {
-		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(syncRefs) })
 	}
 	return nil
 }
@@ -2511,6 +2569,18 @@ func (a *App) MergeDuplicates(clipID int64) error {
 
 	survivorID := allIDs[0] // Oldest
 	duplicateIDs := allIDs[1:]
+
+	// Lock order invariant: acquire backupRestoreMu.RLock() BEFORE opening SQLite tx
+	// and capture sync refs BEFORE tx opens so SetMaxOpenConns(1) never deadlocks.
+	a.backupRestoreMu.RLock()
+	var releaseRestore func()
+	releaseRestore = func() {
+		a.backupRestoreMu.RUnlock()
+		releaseRestore = func() {}
+	}
+	defer func() { releaseRestore() }()
+
+	syncRefs := a.captureSyncClipRefsLocked(duplicateIDs)
 
 	tx, err := a.db.Begin()
 	if err != nil {
@@ -2563,9 +2633,6 @@ func (a *App) MergeDuplicates(clipID int64) error {
 		}
 	}
 
-	// Capture sync refs before deleting duplicates.
-	syncRefs := a.captureSyncClipRefs(duplicateIDs)
-
 	// Delete clip_tags for duplicates
 	for _, dupID := range duplicateIDs {
 		tx.Exec("DELETE FROM clip_tags WHERE clip_id = ?", dupID)
@@ -2582,6 +2649,13 @@ func (a *App) MergeDuplicates(clipID int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit merge: %w", err)
 	}
+	a.spawnSyncHook(func(s *SyncManager) {
+		if len(syncRefs) > 0 {
+			s.OnClipsDeleted(syncRefs)
+		}
+		s.OnClipTagsChanged(survivorID)
+	})
+	releaseRestore()
 
 	// Clean temp files for deleted clips
 	if err := a.deleteTempFilesForClipIDs(duplicateIDs); err != nil {
@@ -2594,12 +2668,6 @@ func (a *App) MergeDuplicates(clipID int64) error {
 			a.emitPluginEvent("clip:deleted", dupID)
 		}
 	}
-	a.spawnSyncHook(func(s *SyncManager) {
-		if len(syncRefs) > 0 {
-			s.OnClipsDeleted(syncRefs)
-		}
-		s.OnClipTagsChanged(survivorID)
-	})
 
 	return nil
 }
@@ -2875,6 +2943,15 @@ func (a *App) UpdateTag(id int64, name, color string) error {
 		served = a.serveManager.GetStatus()
 	}
 
+	// Lock order invariant: take backupRestoreMu.RLock() BEFORE SQLite write lock.
+	a.backupRestoreMu.RLock()
+	var releaseRestore func()
+	releaseRestore = func() {
+		a.backupRestoreMu.RUnlock()
+		releaseRestore = func() {}
+	}
+	defer func() { releaseRestore() }()
+
 	// Reads the old name before renaming, hence beginWriteTx.
 	tx, err := beginWriteTx(a.db, "tags")
 	if err != nil {
@@ -2914,6 +2991,9 @@ func (a *App) UpdateTag(id int64, name, color string) error {
 	if name != oldName {
 		if s := servedInSubtree(served, oldName); s != "" {
 			return fmt.Errorf("cannot rename: tag %q in this subtree is currently served. Stop the server first.", s)
+		}
+		if err := checkTagRenameSyncOverlapTx(tx, oldName, name); err != nil {
+			return err
 		}
 	}
 
@@ -2979,6 +3059,8 @@ func (a *App) UpdateTag(id int64, name, color string) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit tag update: %w", err)
 	}
+	a.spawnSyncHook(func(s *SyncManager) { s.OnTagUpdated(id, oldName, name, color) })
+	releaseRestore()
 
 	// Emit plugin event
 	a.emitPluginEvent("tag:updated", map[string]interface{}{
@@ -2994,7 +3076,6 @@ func (a *App) UpdateTag(id int64, name, color string) error {
 		"old_name": oldName,
 		"new_name": name,
 	})
-	a.spawnSyncHook(func(s *SyncManager) { s.OnTagUpdated(id, oldName, name, color) })
 
 	return nil
 }
@@ -3025,7 +3106,15 @@ func (a *App) DeleteTag(id int64) error {
 		return fmt.Errorf("cannot delete tag: %s", blockers[0])
 	}
 
-	// Phase 2: SQL transaction
+	// Phase 2: SQL transaction (backupRestoreMu.RLock BEFORE SQLite tx).
+	a.backupRestoreMu.RLock()
+	var releaseRestore func()
+	releaseRestore = func() {
+		a.backupRestoreMu.RUnlock()
+		releaseRestore = func() {}
+	}
+	defer func() { releaseRestore() }()
+
 	tx, err := a.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -3064,6 +3153,8 @@ func (a *App) DeleteTag(id int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
+	a.spawnSyncHook(func(s *SyncManager) { s.OnSubtagDeleted(name) })
+	releaseRestore()
 
 	// Phase 3: post-commit runtime cleanup (best-effort, guarded).
 	//
@@ -3087,7 +3178,6 @@ func (a *App) DeleteTag(id int64) error {
 	}
 	// Emit Wails runtime event so the frontend can re-resolve folder view.
 	a.emitEvent("tag:deleted", map[string]any{"id": id, "name": name})
-	a.spawnSyncHook(func(s *SyncManager) { s.OnSubtagDeleted(name) })
 
 	return nil
 }
@@ -3347,6 +3437,8 @@ func (a *App) MergeTag(sourceID, destID int64) error {
 		log.Printf("share: publication hooks closed or suspended (shutdown/restore); suppressed %d hook(s) under tag %d (MergeTag)", suppressed, destID)
 	}
 
+	a.spawnSyncHook(func(s *SyncManager) { s.OnTagUpdated(sourceID, srcName, dstName, "") })
+
 	// The coherent span ends here: the tx committed and every hook is
 	// registered. Release before the plugin event (re-entrancy).
 	releaseRestoreLock()
@@ -3363,13 +3455,12 @@ func (a *App) MergeTag(sourceID, destID int64) error {
 		"source_id": sourceID, "dest_id": destID,
 		"source_name": srcName, "dest_name": dstName,
 	})
-	a.spawnSyncHook(func(s *SyncManager) { s.OnTagUpdated(sourceID, srcName, dstName, "") })
 
 	return nil
 }
 
-// candidateEmptyTagsQuery selects tag ids/names that currently have no clips
-// AND no descendant tags (path-based hierarchy via "/" prefix match).
+// candidateEmptyTagsQuery selects tag ids/names that currently have no clips,
+// no descendant tags, and are not pinned by active follows or two-way syncs.
 var candidateEmptyTagsQuery = `
 	SELECT t.id, t.name, t.color
 	FROM tags t
@@ -3378,6 +3469,8 @@ var candidateEmptyTagsQuery = `
 		SELECT 1 FROM tags children
 		WHERE ` + underTagColSQL("children.name", "t.name") + `
 	)
+	AND NOT EXISTS (SELECT 1 FROM follows f WHERE f.local_tag_id = t.id)
+	AND NOT EXISTS (SELECT 1 FROM syncs s WHERE s.local_tag_id = t.id)
 	GROUP BY t.id
 	HAVING COUNT(ct.clip_id) = 0
 	ORDER BY t.name
@@ -4359,7 +4452,15 @@ func (a *App) BulkDelete(ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	syncRefs := a.captureSyncClipRefs(ids)
+	a.backupRestoreMu.RLock()
+	var releaseRestore func()
+	releaseRestore = func() {
+		a.backupRestoreMu.RUnlock()
+		releaseRestore = func() {}
+	}
+	defer func() { releaseRestore() }()
+
+	syncRefs := a.captureSyncClipRefsLocked(ids)
 
 	placeholders := make([]string, len(ids))
 	args := make([]interface{}, len(ids))
@@ -4396,6 +4497,11 @@ func (a *App) BulkDelete(ids []int64) error {
 	if err != nil {
 		return fmt.Errorf("failed to bulk delete: %w", err)
 	}
+	if len(syncRefs) > 0 {
+		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(syncRefs) })
+	}
+	releaseRestore()
+
 	if err := a.deleteTempFilesForClipIDs(ids); err != nil {
 		log.Printf("Warning: failed to clean temp files for bulk delete: %v", err)
 	}
@@ -4403,9 +4509,6 @@ func (a *App) BulkDelete(ids []int64) error {
 	// Clean up orphaned tags
 	for _, tagID := range tagIDs {
 		a.deleteTagIfOrphaned(tagID)
-	}
-	if len(syncRefs) > 0 {
-		a.spawnSyncHook(func(s *SyncManager) { s.OnClipsDeleted(syncRefs) })
 	}
 	return nil
 }

@@ -394,3 +394,116 @@ func TestSyncOverlapGuardsAcrossShareAndFollow(t *testing.T) {
 
 	_ = os.Getenv("MAHPASTES_SHARE_DISABLE_WAN_BOOTSTRAP")
 }
+
+// Regression tests for P1-1 (receiver returns to "synced" after live blob push),
+// P1-4 (UpdateTag / UpdateFollowTag overlap guards), P1-5 (DeleteTag does not
+// over-tombstone surviving child subtag), and P2-4 (GetRemovableEmptyTags skips
+// empty synced root tags).
+func TestSyncAuditRegressions(t *testing.T) {
+	nodeA := newTestSyncNode(t)
+	nodeB := newTestSyncNode(t)
+	connectSyncNodes(t, nodeA, nodeB)
+
+	tagA, _ := nodeA.app.CreateTag("alpha")
+	tagBeta, _ := nodeA.app.CreateTag("beta")
+	tagParent, _ := nodeA.app.CreateTag("alpha/parent")
+	tagChild, _ := nodeA.app.CreateTag("alpha/parent/child")
+
+	syncA, err := nodeA.sync.StartSync(tagA.ID)
+	if err != nil {
+		t.Fatalf("StartSync alpha: %v", err)
+	}
+	syncB, err := nodeB.sync.JoinSync(syncA.InviteString, "alpha-b")
+	if err != nil {
+		t.Fatalf("JoinSync: %v", err)
+	}
+
+	// P1-1: after live push of a new clip on A, B must settle back to "synced"
+	// (never stuck in "syncing") with non-nil LastSyncedAt.
+	nodeA.addTextClip(t, "live-push.txt", "fresh-body", tagChild.ID)
+	waitSyncUntil(t, 8*time.Second, "B receives live-push.txt and settles to synced", func() bool {
+		_, _, _, ok := nodeB.findClipByFilename("live-push.txt")
+		if !ok {
+			return false
+		}
+		info, found := nodeB.sync.getSyncInfoByID(syncB.ID)
+		return found && info.Status == "synced" && info.LastSyncedAt != nil
+	})
+
+	// P1-4: renaming another synced root tag into alpha's subtree must fail.
+	if _, err := nodeA.sync.StartSync(tagBeta.ID); err != nil {
+		t.Fatalf("StartSync beta: %v", err)
+	}
+	if err := nodeA.app.UpdateTag(tagBeta.ID, "alpha/beta", ""); err == nil {
+		t.Errorf("expected UpdateTag moving synced beta into synced alpha subtree to fail")
+	}
+
+	// P1-5: deleting intermediate subtag alpha/parent must NOT tombstone alpha/parent/child.
+	if err := nodeA.app.DeleteTag(tagParent.ID); err != nil {
+		t.Fatalf("DeleteTag alpha/parent: %v", err)
+	}
+	// Verify alpha/parent/child is still live in sync_subtags on A and B.
+	var childDeleted int
+	if err := nodeA.app.db.QueryRow(
+		`SELECT deleted FROM sync_subtags WHERE sync_row_id = ? AND rel_path = 'parent/child'`,
+		syncA.ID,
+	).Scan(&childDeleted); err != nil || childDeleted != 0 {
+		t.Fatalf("DeleteTag alpha/parent over-tombstoned surviving child parent/child (deleted=%d, err=%v)", childDeleted, err)
+	}
+
+	// P2-4: GetRemovableEmptyTags must succeed and skip empty synced root tag "beta".
+	removable, err := nodeA.app.GetRemovableEmptyTags()
+	if err != nil {
+		t.Fatalf("GetRemovableEmptyTags with empty synced tag failed: %v", err)
+	}
+	for _, r := range removable {
+		if r.Name == "beta" || r.Name == "alpha" {
+			t.Errorf("GetRemovableEmptyTags must exclude synced root tag %q", r.Name)
+		}
+	}
+}
+
+// Regression test for P1-3: when two peers connect on a brand-new empty sync
+// group (hitting onHello's digest-match fast path), a subsequent live clip push
+// must settle the receiver back to "synced" and advance sync_peers.last_remote_rev.
+func TestSyncEmptyGroupFastPathThenLivePushSettles(t *testing.T) {
+	nodeA := newTestSyncNode(t)
+	nodeB := newTestSyncNode(t)
+	connectSyncNodes(t, nodeA, nodeB)
+
+	tagA, _ := nodeA.app.CreateTag("empty-root")
+	syncA, err := nodeA.sync.StartSync(tagA.ID)
+	if err != nil {
+		t.Fatalf("StartSync: %v", err)
+	}
+	syncB, err := nodeB.sync.JoinSync(syncA.InviteString, "empty-root-b")
+	if err != nil {
+		t.Fatalf("JoinSync: %v", err)
+	}
+
+	// Wait for empty-group fast-path convergence.
+	waitSyncUntil(t, 5*time.Second, "empty group synced", func() bool {
+		info, ok := nodeB.sync.getSyncInfoByID(syncB.ID)
+		return ok && info.Status == "synced" && info.OnlinePeers == 1
+	})
+
+	// Now push a live clip from A -> B must receive, exit "syncing" -> "synced",
+	// and advance sync_peers.last_remote_rev > 0!
+	nodeA.addTextClip(t, "after-empty.txt", "live-after-fastpath", tagA.ID)
+	waitSyncUntil(t, 8*time.Second, "B receives live clip after empty fast-path and settles to synced", func() bool {
+		_, d, _, ok := nodeB.findClipByFilename("after-empty.txt")
+		if !ok || string(d) != "live-after-fastpath" {
+			return false
+		}
+		info, found := nodeB.sync.getSyncInfoByID(syncB.ID)
+		if !found || info.Status != "synced" || info.LastSyncedAt == nil {
+			return false
+		}
+		var remoteRev int64
+		_ = nodeB.app.db.QueryRow(
+			`SELECT last_remote_rev FROM sync_peers WHERE sync_row_id = ? AND peer_id = ?`,
+			syncB.ID, nodeA.sm.Host().ID().String(),
+		).Scan(&remoteRev)
+		return remoteRev > 0
+	})
+}

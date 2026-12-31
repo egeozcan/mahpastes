@@ -818,14 +818,26 @@ const deleteExpiredClipsSQL = `DELETE FROM clips WHERE id IN (
 // names the rows the DELETE took, so a clip that expires between a SELECT and
 // the DELETE cannot be missed.
 func deleteExpiredClips(db *sql.DB, store *TempClipStore) (int, error) {
-	return deleteExpiredClipsWithSync(db, store, nil)
+	return deleteExpiredClipsWithSync(db, store, nil, nil)
 }
 
-func deleteExpiredClipsWithSync(db *sql.DB, store *TempClipStore, onSyncDeleted func([]SyncClipRef)) (int, error) {
-	// Capture sync item refs before DELETE FROM clips triggers ON DELETE SET NULL.
+func deleteExpiredClipsWithSync(db *sql.DB, store *TempClipStore, lockFn func() func(), onSyncDeleted func([]SyncClipRef)) (int, error) {
+	if lockFn != nil {
+		unlock := lockFn()
+		defer unlock()
+	}
+
+	// Capture sync item refs and delete expired clips in a single write
+	// transaction so no clip can expire between SELECT and DELETE.
+	tx, err := beginWriteTx(db, "clips")
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
 	var syncRefs []SyncClipRef
 	if onSyncDeleted != nil {
-		refRows, rerr := db.Query(`
+		refRows, rerr := tx.Query(`
 			SELECT si.sync_row_id, si.item_uid
 			  FROM sync_items si
 			 WHERE si.deleted = 0
@@ -846,7 +858,7 @@ func deleteExpiredClipsWithSync(db *sql.DB, store *TempClipStore, onSyncDeleted 
 		}
 	}
 
-	rows, err := db.Query(deleteExpiredClipsSQL)
+	rows, err := tx.Query(deleteExpiredClipsSQL)
 	if err != nil {
 		return 0, err
 	}
@@ -861,6 +873,9 @@ func deleteExpiredClipsWithSync(db *sql.DB, store *TempClipStore, onSyncDeleted 
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	if len(ids) > 0 && len(syncRefs) > 0 && onSyncDeleted != nil {
@@ -891,10 +906,10 @@ var cleanupJobInterval = time.Minute
 // own throttle: entries whose content hash no clip holds any more, then the
 // least recently used ones over its size cap.
 func StartCleanupJob(ctx context.Context, db *sql.DB, store *TempClipStore, thumbs *ThumbnailCache) {
-	startCleanupJobWithSync(ctx, db, store, thumbs, nil)
+	startCleanupJobWithSync(ctx, db, store, thumbs, nil, nil)
 }
 
-func startCleanupJobWithSync(ctx context.Context, db *sql.DB, store *TempClipStore, thumbs *ThumbnailCache, onSyncDeleted func([]SyncClipRef)) {
+func startCleanupJobWithSync(ctx context.Context, db *sql.DB, store *TempClipStore, thumbs *ThumbnailCache, lockFn func() func(), onSyncDeleted func([]SyncClipRef)) {
 	ticker := time.NewTicker(cleanupJobInterval)
 	go func() {
 		defer ticker.Stop()
@@ -911,7 +926,7 @@ func startCleanupJobWithSync(ctx context.Context, db *sql.DB, store *TempClipSto
 					return
 				default:
 				}
-				if rows, err := deleteExpiredClipsWithSync(db, store, onSyncDeleted); err != nil {
+				if rows, err := deleteExpiredClipsWithSync(db, store, lockFn, onSyncDeleted); err != nil {
 					log.Printf("Failed to delete expired clips: %v\n", err)
 				} else if rows > 0 {
 					log.Printf("Cleaned up %d expired clips\n", rows)

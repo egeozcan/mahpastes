@@ -2104,8 +2104,15 @@ func (m *ShareManager) UpdateFollowTag(followID int64, newLocalTagName string) (
 	if newLocalTagName == "" {
 		return info, errors.New("local tag name required")
 	}
+	trimmed, err := validateTagName(newLocalTagName)
+	if err != nil {
+		return info, fmt.Errorf("tag: %w", err)
+	}
+	if err := checkSyncOnlyOverlap(m.db, trimmed); err != nil {
+		return info, err
+	}
 
-	newTagID, err := m.resolveOrCreateTag(newLocalTagName)
+	newTagID, err := m.resolveOrCreateTag(trimmed)
 	if err != nil {
 		return info, fmt.Errorf("tag: %w", err)
 	}

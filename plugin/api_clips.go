@@ -38,11 +38,21 @@ const (
 // clip outside the database (the App's leased temp copies).
 type ClipsDeletedFunc func(ids []int64)
 
+// ClipsBeforeDeleteFunc runs immediately before a plugin deletes clip IDs,
+// returning a finish callback invoked with whether the delete succeeded, or an
+// error if the delete must be refused (e.g. a backup restore is in progress).
+type ClipsBeforeDeleteFunc func(ids []int64) (func(deleted bool), error)
+
+// ClipsArchivedFunc runs after a plugin changes is_archived on clip IDs.
+type ClipsArchivedFunc func(ids []int64)
+
 // ClipsAPI provides clip CRUD operations to plugins
 type ClipsAPI struct {
 	db             *sql.DB
-	allowedDomains map[string][]string // domain -> allowed methods (from manifest)
-	onDeleted      ClipsDeletedFunc    // nil: nothing to tell
+	allowedDomains map[string][]string   // domain -> allowed methods (from manifest)
+	onDeleted      ClipsDeletedFunc      // nil: nothing to tell
+	onBeforeDelete ClipsBeforeDeleteFunc // nil: no pre-delete hook
+	onArchived     ClipsArchivedFunc     // nil: no archive hook
 }
 
 // NewClipsAPI creates a new clips API instance
@@ -504,6 +514,9 @@ func (c *ClipsAPI) update(L *lua.LState) int {
 			L.Push(lua.LString(err.Error()))
 			return 2
 		}
+		if c.onArchived != nil {
+			c.onArchived([]int64{id})
+		}
 	}
 
 	L.Push(lua.LTrue)
@@ -513,11 +526,27 @@ func (c *ClipsAPI) update(L *lua.LState) int {
 func (c *ClipsAPI) deleteClip(L *lua.LState) int {
 	id := L.CheckInt64(1)
 
+	var finish func(bool)
+	if c.onBeforeDelete != nil {
+		var berr error
+		finish, berr = c.onBeforeDelete([]int64{id})
+		if berr != nil {
+			L.Push(lua.LFalse)
+			L.Push(lua.LString(berr.Error()))
+			return 2
+		}
+	}
 	_, err := c.db.Exec("DELETE FROM clips WHERE id = ?", id)
 	if err != nil {
+		if finish != nil {
+			finish(false)
+		}
 		L.Push(lua.LFalse)
 		L.Push(lua.LString(err.Error()))
 		return 2
+	}
+	if finish != nil {
+		finish(true)
 	}
 	c.notifyDeleted([]int64{id})
 
@@ -548,12 +577,28 @@ func (c *ClipsAPI) deleteMany(L *lua.LState) int {
 		args[i] = id
 	}
 
+	var finish func(bool)
+	if c.onBeforeDelete != nil {
+		var berr error
+		finish, berr = c.onBeforeDelete(idList)
+		if berr != nil {
+			L.Push(lua.LFalse)
+			L.Push(lua.LString(berr.Error()))
+			return 2
+		}
+	}
 	query := "DELETE FROM clips WHERE id IN (" + strings.Join(placeholders, ",") + ")"
 	_, err := c.db.Exec(query, args...)
 	if err != nil {
+		if finish != nil {
+			finish(false)
+		}
 		L.Push(lua.LFalse)
 		L.Push(lua.LString(err.Error()))
 		return 2
+	}
+	if finish != nil {
+		finish(true)
 	}
 	c.notifyDeleted(idList)
 
@@ -578,6 +623,9 @@ func (c *ClipsAPI) archive(L *lua.LState) int {
 		L.Push(lua.LString(err.Error()))
 		return 2
 	}
+	if c.onArchived != nil {
+		c.onArchived([]int64{id})
+	}
 
 	L.Push(lua.LTrue)
 	return 1
@@ -591,6 +639,9 @@ func (c *ClipsAPI) unarchive(L *lua.LState) int {
 		L.Push(lua.LFalse)
 		L.Push(lua.LString(err.Error()))
 		return 2
+	}
+	if c.onArchived != nil {
+		c.onArchived([]int64{id})
 	}
 
 	L.Push(lua.LTrue)

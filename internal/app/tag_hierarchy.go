@@ -175,22 +175,52 @@ func (a *App) checkMergeTagPreconditions(sourceID, destID int64, srcName, dstNam
 	if err := a.db.QueryRow(`SELECT COUNT(*) FROM syncs WHERE local_tag_id = ?`, sourceID).Scan(&syncCount); err == nil && syncCount > 0 {
 		blockers = append(blockers, "source tag is actively two-way synced. Stop the sync first.")
 	} else {
-		sRows, sErr := a.db.Query(`SELECT s.id, t.name FROM syncs s JOIN tags t ON t.id = s.local_tag_id WHERE `+underTagSQL("t.name"), srcName, srcName)
-		if sErr == nil {
-			defer sRows.Close()
-			srcPrefix := srcName + "/"
-			dstPrefix := dstName + "/"
+		type syncedTagRef struct {
+			id   int64
+			name string
+		}
+		var syncedTags []syncedTagRef
+		if sRows, sErr := a.db.Query(`SELECT s.id, t.name FROM syncs s JOIN tags t ON t.id = s.local_tag_id WHERE `+underTagSQL("t.name"), srcName, srcName); sErr == nil {
 			for sRows.Next() {
-				var sid int64
-				var sname string
-				if err := sRows.Scan(&sid, &sname); err != nil {
-					continue
+				var ref syncedTagRef
+				if err := sRows.Scan(&ref.id, &ref.name); err == nil {
+					syncedTags = append(syncedTags, ref)
 				}
-				projected := dstPrefix + strings.TrimPrefix(sname, srcPrefix)
-				if err := checkSyncTagOverlap(a.db, projected, sid); err != nil {
-					blockers = append(blockers, fmt.Sprintf("merge would move synced tag %q into overlapping scope (%v)", sname, err))
-					break
+			}
+			sRows.Close()
+		}
+		srcPrefix := srcName + "/"
+		dstPrefix := dstName + "/"
+		for _, ref := range syncedTags {
+			projected := dstPrefix + strings.TrimPrefix(ref.name, srcPrefix)
+			if err := checkSyncTagOverlap(a.db, projected, ref.id); err != nil {
+				blockers = append(blockers, fmt.Sprintf("merge would move synced tag %q into overlapping scope (%v)", ref.name, err))
+				break
+			}
+		}
+	}
+	// Block if any descendant one-way share or follow under source would move into a synced subtree.
+	for _, q := range []string{
+		`SELECT t.name FROM shares s JOIN tags t ON t.id = s.tag_id WHERE s.status != 'invalid' AND ` + underTagSQL("t.name"),
+		`SELECT t.name FROM follows f JOIN tags t ON t.id = f.local_tag_id WHERE ` + underTagSQL("t.name"),
+	} {
+		var names []string
+		if rRows, rErr := a.db.Query(q, srcName, srcName); rErr == nil {
+			for rRows.Next() {
+				var n string
+				if err := rRows.Scan(&n); err == nil {
+					names = append(names, n)
 				}
+			}
+			rRows.Close()
+		}
+		srcPrefix := srcName + "/"
+		dstPrefix := dstName + "/"
+		for _, n := range names {
+			projected := dstPrefix + strings.TrimPrefix(n, srcPrefix)
+			if err := checkSyncOnlyOverlap(a.db, projected); err != nil {
+				blockers = append(blockers, fmt.Sprintf("merge would move shared/followed tag %q into synced subtree (%v)", n, err))
+				break
 			}
 		}
 	}

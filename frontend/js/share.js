@@ -259,6 +259,7 @@
       resultSec.classList.add('hidden');
       qrBox.classList.add('hidden');
       qrBox.innerHTML = '';
+      if (qrToggleBtn) qrToggleBtn.textContent = 'Show QR';
       createModal.removeAttribute('inert');
       createModal.classList.remove('hidden');
       createShareFocus.open(tagSelect);
@@ -697,6 +698,9 @@
     const mode = detectLinkMode(val);
     if (!mode) { followMode = 'share'; setFollowState('invalidFormat'); return; }
     followMode = mode;
+    // Clear any prior connected/unreachable state immediately so stale
+    // buttons cannot fire during the 400ms debounce window.
+    setFollowState('idle');
 
     // 400ms debounce before hitting the backend — pastes land as a single
     // input event so the delay only matters if the user keeps typing.
@@ -755,6 +759,9 @@
       if (mapped.kind === 'unreachable') {
         setFollowState('unreachable', { msg: mapped.msg });
       } else {
+        if (usingFallback && prevState === 'unreachable') {
+          armFollowAnyway();
+        }
         followErr.textContent = mapped.msg;
         show(followErr);
       }

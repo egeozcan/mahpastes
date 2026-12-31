@@ -206,6 +206,93 @@ func checkSyncTagOverlap(q sqlQueryer, tagName string, excludeSyncID int64) erro
 	return nil
 }
 
+// checkTagRenameSyncOverlapTx checks whether renaming oldName (and its
+// descendants) to newName would move any synced root tag, one-way share, or
+// follow into an overlapping sync/share/follow subtree.
+func checkTagRenameSyncOverlapTx(tx *sql.Tx, oldName, newName string) error {
+	if oldName == newName {
+		return nil
+	}
+	project := func(orig string) string {
+		if orig == oldName {
+			return newName
+		}
+		return newName + strings.TrimPrefix(orig, oldName)
+	}
+
+	// 1. Any syncs row at or under oldName must not overlap any other sync/share/follow after rename.
+	sRows, err := tx.Query(`
+		SELECT s.id, t.name
+		  FROM syncs s
+		  JOIN tags t ON t.id = s.local_tag_id
+		 WHERE t.name = ? OR `+underTagSQL("t.name"),
+		oldName, oldName, oldName,
+	)
+	if err != nil && !isSQLiteNoSuchTable(err) {
+		return err
+	}
+	if err == nil {
+		type syncRef struct {
+			id   int64
+			name string
+		}
+		var movedSyncs []syncRef
+		for sRows.Next() {
+			var r syncRef
+			if err := sRows.Scan(&r.id, &r.name); err != nil {
+				sRows.Close()
+				return err
+			}
+			movedSyncs = append(movedSyncs, r)
+		}
+		if err := sRows.Err(); err != nil {
+			sRows.Close()
+			return err
+		}
+		sRows.Close()
+		for _, ms := range movedSyncs {
+			projected := project(ms.name)
+			if err := checkSyncTagOverlap(tx, projected, ms.id); err != nil {
+				return fmt.Errorf("cannot rename tag: %w", err)
+			}
+		}
+	}
+
+	// 2. Any one-way share or follow at or under oldName must not land inside a synced subtree.
+	for _, q := range []string{
+		`SELECT t.name FROM shares s JOIN tags t ON t.id = s.tag_id WHERE s.status != 'invalid' AND (t.name = ? OR ` + underTagSQL("t.name") + `)`,
+		`SELECT t.name FROM follows f JOIN tags t ON t.id = f.local_tag_id WHERE t.name = ? OR ` + underTagSQL("t.name"),
+	} {
+		rows, err := tx.Query(q, oldName, oldName, oldName)
+		if err != nil {
+			if isSQLiteNoSuchTable(err) {
+				continue
+			}
+			return err
+		}
+		var names []string
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return err
+			}
+			names = append(names, n)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, n := range names {
+			if err := checkSyncOnlyOverlap(tx, project(n)); err != nil {
+				return fmt.Errorf("cannot rename tag: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 // parseClipCreatedAt parses SQLite DATETIME strings ("2006-01-02 15:04:05" or
 // RFC3339) or unix integer strings into UTC unix seconds.
 func parseClipCreatedAt(raw string) int64 {
@@ -1297,8 +1384,64 @@ func applyRemoteItemTx(
 		return data, nil
 	}
 
+	// Pre-resolve ALL blobs required by both merged and conflictCopy BEFORE
+	// writing any DB rows so returning errSyncBlobNeeded leaves tx untouched
+	// and never commits a merged winner while dropping its conflict copy.
+	preResolved := map[[32]byte][]byte{}
+	needBlobForItem := func(st SyncItemState, existingClipID *int64, cChanged bool) error {
+		if st.Deleted {
+			return nil
+		}
+		clipExists := false
+		if existingClipID != nil && *existingClipID > 0 {
+			var tmp int64
+			if err := tx.QueryRow(`SELECT id FROM clips WHERE id = ?`, *existingClipID).Scan(&tmp); err == nil {
+				clipExists = true
+			}
+		}
+		if !clipExists || cChanged {
+			if _, ok := preResolved[st.ContentHash]; !ok {
+				b, err := resolveBlob(st.ContentHash)
+				if err != nil {
+					return err
+				}
+				preResolved[st.ContentHash] = b
+			}
+		}
+		return nil
+	}
+
+	if err := needBlobForItem(merged, localClipID, contentChanged); err != nil {
+		return err
+	}
+	if conflictCopy != nil {
+		ccExisting, ccClipID, ccFound, err := loadSyncItemByUIDTx(tx, syncRowID, conflictCopy.ItemUID)
+		if err != nil {
+			return err
+		}
+		if !ccFound {
+			if err := needBlobForItem(*conflictCopy, nil, !conflictCopy.Deleted); err != nil {
+				return err
+			}
+		} else {
+			ccRes := MergeItemState(syncID, ccExisting, *conflictCopy)
+			if ccRes.Changed {
+				if err := needBlobForItem(ccRes.Merged, ccClipID, ccRes.ContentChanged); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	cachedResolve := func(wantHash [32]byte) ([]byte, error) {
+		if b, ok := preResolved[wantHash]; ok {
+			return b, nil
+		}
+		return resolveBlob(wantHash)
+	}
+
 	// Materialize merged state into clips + clip_tags.
-	newLocalClipID, err := materializeSyncItemTx(tx, rootName, localClipID, merged, contentChanged, resolveBlob, out)
+	newLocalClipID, err := materializeSyncItemTx(tx, rootName, localClipID, merged, contentChanged, cachedResolve, out)
 	if err != nil {
 		return err
 	}
@@ -1312,7 +1455,7 @@ func applyRemoteItemTx(
 
 	// Materialize deterministic conflict copy if created.
 	if conflictCopy != nil {
-		if err := applyConflictCopyTx(tx, syncRowID, syncID, rootName, *conflictCopy, resolveBlob, rev, nowUnix, out); err != nil {
+		if err := applyConflictCopyTx(tx, syncRowID, syncID, rootName, *conflictCopy, cachedResolve, rev, nowUnix, out); err != nil {
 			return err
 		}
 	}

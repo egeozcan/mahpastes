@@ -3,7 +3,7 @@
 import {app} from '../models';
 import {main} from '../models';
 import {autostart} from '../models';
-import {jsontext} from '../models';
+import {json} from '../models';
 
 export function AddTagToClip(arg1:number,arg2:number):Promise<void>;
 
@@ -221,7 +221,7 @@ export function UpdateTag(arg1:number,arg2:string,arg3:string):Promise<void>;
 
 export function UpdateWatchedFolder(arg1:number,arg2:app.WatchedFolderConfig):Promise<void>;
 
-export function UpdateWatchedFolderPartial(arg1:number,arg2:Record<string, jsontext.Value>):Promise<void>;
+export function UpdateWatchedFolderPartial(arg1:number,arg2:Record<string, json.RawMessage>):Promise<void>;
 
 export function UploadFileAndGetID(arg1:app.FileData):Promise<number>;
 

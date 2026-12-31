@@ -414,6 +414,7 @@ func (sm *ServeManager) writeJSONClip(tagID int64, filename string, data interfa
 	if err := sm.app.deleteTempFilesForClipIDs([]int64{clipID}); err != nil {
 		log.Printf("Warning: failed to drop temp file for updated clip %d: %v", clipID, err)
 	}
+	sm.app.spawnSyncHook(func(s *SyncManager) { s.OnClipContentUpdated(clipID) })
 	return nil
 }
 

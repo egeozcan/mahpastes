@@ -76,7 +76,7 @@ type syncGroup struct {
 	paused       bool
 	removed      bool
 	sessions     map[peer.ID]*syncPeerSession
-	syncingCount int
+	syncingPeers map[*syncPeerSession]struct{}
 	dialing      map[peer.ID]bool
 	peerBackoff  map[peer.ID]time.Time
 	peerStreak   map[peer.ID]int
@@ -106,6 +106,12 @@ func (p *syncBlobPull) cleanup() {
 	}
 }
 
+type syncOutboundJob struct {
+	deltaSince *uint64
+	fullScan   bool
+	blobReq    *SyncBlobRequestMsg
+}
+
 type syncPeerSession struct {
 	mgr         *SyncManager
 	group       *syncGroup
@@ -116,13 +122,17 @@ type syncPeerSession struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	sendMu       sync.Mutex
-	sendCh       chan []byte // plaintext CBOR payloads; writerLoop seals & writes in order
-	sendPending  int64
-	sendClosed   bool
+	sendMu      sync.Mutex
+	sendCond    *sync.Cond
+	sendCh      chan []byte // plaintext CBOR payloads; writerLoop seals & writes in order
+	sendPending int64
+	sendClosed  bool
+
+	outboundCh chan syncOutboundJob // async worker for delta & blob responses
 
 	sessMu            sync.Mutex
 	syncing           bool
+	fullScanQueued    bool
 	nextReqID         uint64
 	pendingByHash     map[[32]byte][]SyncItemState
 	inFlightPulls     map[uint64]*syncBlobPull
@@ -130,6 +140,7 @@ type syncPeerSession struct {
 	queuedPulls       [][32]byte
 	remoteMaxRev      uint64
 	remoteBatchDone   bool
+	hadBlobMiss       bool
 	fullScanRequested bool
 	remoteDigest      [32]byte
 	hasRemoteDigest   bool
@@ -233,7 +244,7 @@ func (sm *SyncManager) Stop() {
 			sessions = append(sessions, s)
 		}
 		g.sessions = map[peer.ID]*syncPeerSession{}
-		g.syncingCount = 0
+		g.syncingPeers = map[*syncPeerSession]struct{}{}
 		g.mu.Unlock()
 		for _, s := range sessions {
 			s.close()
@@ -381,6 +392,7 @@ func (sm *SyncManager) registerGroup(id, tagID int64, symkey, syncIDBytes []byte
 		wake:          make(chan struct{}, 1),
 		paused:        paused,
 		sessions:      map[peer.ID]*syncPeerSession{},
+		syncingPeers:  map[*syncPeerSession]struct{}{},
 		dialing:       map[peer.ID]bool{},
 		peerBackoff:   map[peer.ID]time.Time{},
 		peerStreak:    map[peer.ID]int{},
@@ -717,7 +729,7 @@ func (sm *SyncManager) StopSync(syncRowID int64) error {
 			sessions = append(sessions, s)
 		}
 		g.sessions = map[peer.ID]*syncPeerSession{}
-		g.syncingCount = 0
+		g.syncingPeers = map[*syncPeerSession]struct{}{}
 		g.mu.Unlock()
 		for _, s := range sessions {
 			s.close()
@@ -756,7 +768,6 @@ func (sm *SyncManager) PauseSync(syncRowID int64) error {
 		sessions = append(sessions, s)
 	}
 	g.sessions = map[peer.ID]*syncPeerSession{}
-	g.syncingCount = 0
 	g.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
@@ -863,7 +874,7 @@ func (sm *SyncManager) getSyncInfoByID(syncRowID int64) (SyncInfo, bool) {
 	g.mu.Lock()
 	paused := g.paused
 	online := len(g.sessions)
-	syncing := g.syncingCount > 0
+	syncing := len(g.syncingPeers) > 0
 	g.mu.Unlock()
 
 	status := "waiting"
@@ -1213,10 +1224,12 @@ func (sm *SyncManager) runAuthenticatedSession(
 		ctx:            sctx,
 		cancel:         scancel,
 		sendCh:         make(chan []byte, SyncSendQueueFramesCap),
+		outboundCh:     make(chan syncOutboundJob, 32),
 		pendingByHash:  map[[32]byte][]SyncItemState{},
 		inFlightPulls:  map[uint64]*syncBlobPull{},
 		inFlightByHash: map[[32]byte]uint64{},
 	}
+	sess.sendCond = sync.NewCond(&sess.sendMu)
 
 	if !sm.registerSession(g, sess) {
 		_ = s.Close()
@@ -1235,14 +1248,22 @@ func (sm *SyncManager) runAuthenticatedSession(
 	sm.logInfo(g.id, fmt.Sprintf("connected to sync peer %s", remotePeer.String()))
 	sm.emitSyncUpdated(g.id)
 
-	// Start single writer goroutine (owns SealFrame + stream.Write).
+	// Start single writer goroutine (owns SealFrame + stream.Write) and
+	// outbound worker (handles delta streaming and blob serving with
+	// backpressure off the read goroutine).
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
 		sess.writerLoop()
 	}()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		sess.outboundWorkerLoop()
+	}()
 	defer func() {
 		sess.close()
+		<-workerDone
 		<-writerDone
 	}()
 
@@ -1294,9 +1315,9 @@ func (sess *syncPeerSession) setSyncing(v bool) {
 	}
 	sess.group.mu.Lock()
 	if v {
-		sess.group.syncingCount++
-	} else if sess.group.syncingCount > 0 {
-		sess.group.syncingCount--
+		sess.group.syncingPeers[sess] = struct{}{}
+	} else {
+		delete(sess.group.syncingPeers, sess)
 	}
 	sess.group.mu.Unlock()
 	sess.mgr.emitSyncUpdated(sess.group.id)
@@ -1329,6 +1350,35 @@ func (sess *syncPeerSession) sendMsg(msg any) error {
 	}
 }
 
+// sendMsgBlocking applies smooth backpressure for bulk delta/blob streaming
+// (e.g. 100 MiB clips or large libraries) instead of shedding the session.
+// Reserves headroom (4 MiB and 32 frames) below the hard sendMsg cap so
+// control frames (ping/pong/checkpoint/blob_request) and live pushes never
+// tear down a healthy bulk transfer.
+func (sess *syncPeerSession) sendMsgBlocking(msg any) error {
+	b, err := MarshalSyncMessage(msg)
+	if err != nil {
+		return err
+	}
+	const bulkByteReserve = 4 * (1 << 20)
+	const bulkSlotReserve = 32
+	softBytes := int64(SyncSendQueueBytesCap) - bulkByteReserve
+	softSlots := cap(sess.sendCh) - bulkSlotReserve
+
+	sess.sendMu.Lock()
+	for !sess.sendClosed && ((sess.sendPending > 0 && sess.sendPending+int64(len(b)) > softBytes) || len(sess.sendCh) >= softSlots) {
+		sess.sendCond.Wait()
+	}
+	if sess.sendClosed {
+		sess.sendMu.Unlock()
+		return io.ErrClosedPipe
+	}
+	sess.sendCh <- b
+	sess.sendPending += int64(len(b))
+	sess.sendMu.Unlock()
+	return nil
+}
+
 func (sess *syncPeerSession) close() {
 	sess.sendMu.Lock()
 	sess.closeLocked()
@@ -1341,6 +1391,9 @@ func (sess *syncPeerSession) closeLocked() {
 	}
 	sess.sendClosed = true
 	close(sess.sendCh)
+	if sess.sendCond != nil {
+		sess.sendCond.Broadcast()
+	}
 	sess.cancel()
 	if sess.stream != nil {
 		_ = sess.stream.Reset()
@@ -1351,6 +1404,9 @@ func (sess *syncPeerSession) writerLoop() {
 	for pt := range sess.sendCh {
 		sess.sendMu.Lock()
 		sess.sendPending -= int64(len(pt))
+		if sess.sendCond != nil {
+			sess.sendCond.Broadcast()
+		}
 		sess.sendMu.Unlock()
 
 		frame, err := sess.cipher.SealFrame(pt)
@@ -1362,6 +1418,63 @@ func (sess *syncPeerSession) writerLoop() {
 		if _, err := sess.stream.Write(frame); err != nil {
 			sess.close()
 			return
+		}
+	}
+}
+
+// enqueueOutbound hands a delta or blob-serve job to outboundWorkerLoop
+// WITHOUT blocking the session read loop. Coalesces duplicate full-scan
+// requests and rejects peers that flood beyond the bounded queue.
+func (sess *syncPeerSession) enqueueOutbound(job syncOutboundJob) error {
+	if job.deltaSince != nil && job.fullScan {
+		sess.sessMu.Lock()
+		if sess.fullScanQueued {
+			sess.sessMu.Unlock()
+			return nil
+		}
+		sess.fullScanQueued = true
+		sess.sessMu.Unlock()
+	}
+	select {
+	case sess.outboundCh <- job:
+		return nil
+	case <-sess.ctx.Done():
+		return io.ErrClosedPipe
+	default:
+		if job.deltaSince != nil && job.fullScan {
+			sess.sessMu.Lock()
+			sess.fullScanQueued = false
+			sess.sessMu.Unlock()
+		}
+		return errors.New("sync outbound job queue full")
+	}
+}
+
+func (sess *syncPeerSession) outboundWorkerLoop() {
+	for {
+		select {
+		case <-sess.ctx.Done():
+			return
+		case job := <-sess.outboundCh:
+			if job.deltaSince != nil {
+				if job.fullScan {
+					sess.sessMu.Lock()
+					sess.fullScanQueued = false
+					sess.sessMu.Unlock()
+				}
+				if err := sess.sendDeltaSince(*job.deltaSince, job.fullScan); err != nil && sess.ctx.Err() == nil {
+					sess.mgr.logWarn(sess.group.id, fmt.Sprintf("peer %s delta send error: %v", sess.remotePeer.String(), err))
+					sess.close()
+					return
+				}
+			}
+			if job.blobReq != nil {
+				if err := sess.serveBlobRequest(*job.blobReq); err != nil && sess.ctx.Err() == nil {
+					sess.mgr.logWarn(sess.group.id, fmt.Sprintf("peer %s blob serve error: %v", sess.remotePeer.String(), err))
+					sess.close()
+					return
+				}
+			}
 		}
 	}
 }
@@ -1434,13 +1547,14 @@ func (sess *syncPeerSession) handleFrame(pt []byte) error {
 		}
 		return sess.onStateBatch(msg)
 	case SyncKindRequestFullScan:
-		return sess.sendDeltaSince(0, true)
+		zero := uint64(0)
+		return sess.enqueueOutbound(syncOutboundJob{deltaSince: &zero, fullScan: true})
 	case SyncKindBlobRequest:
 		var msg SyncBlobRequestMsg
 		if err := UnmarshalSyncMessage(pt, &msg); err != nil {
 			return err
 		}
-		return sess.onBlobRequest(msg)
+		return sess.enqueueOutbound(syncOutboundJob{blobReq: &msg})
 	case SyncKindBlobStart:
 		var msg SyncBlobStartMsg
 		if err := UnmarshalSyncMessage(pt, &msg); err != nil {
@@ -1513,12 +1627,15 @@ func (sess *syncPeerSession) onHello(msg SyncHelloMsg) error {
 	sess.sessMu.Lock()
 	sess.remoteDigest = msg.StateDigest
 	sess.hasRemoteDigest = true
-	if msg.MyRev > sess.remoteMaxRev {
-		sess.remoteMaxRev = msg.MyRev
-	}
 	sess.sessMu.Unlock()
 
 	if msg.StateDigest == myDigest {
+		sess.sessMu.Lock()
+		sess.remoteBatchDone = true
+		if msg.MyRev > sess.remoteMaxRev {
+			sess.remoteMaxRev = msg.MyRev
+		}
+		sess.sessMu.Unlock()
 		_ = updateSyncPeerCursor(sess.mgr.parent.db, sess.group.id, sess.remotePeer.String(), msg.MyRev, now)
 		_, _ = sess.mgr.parent.db.Exec(`UPDATE syncs SET last_synced_at = ? WHERE id = ?`, now, sess.group.id)
 		sess.setSyncing(false)
@@ -1531,7 +1648,8 @@ func (sess *syncPeerSession) onHello(msg SyncHelloMsg) error {
 	}
 
 	sess.setSyncing(true)
-	return sess.sendDeltaSince(msg.KnownPeerRev, msg.KnownPeerRev == 0)
+	since := msg.KnownPeerRev
+	return sess.enqueueOutbound(syncOutboundJob{deltaSince: &since, fullScan: since == 0})
 }
 
 func (sess *syncPeerSession) sendDeltaSince(sinceRev uint64, fullScan bool) error {
@@ -1548,24 +1666,37 @@ func (sess *syncPeerSession) sendDeltaSince(sinceRev uint64, fullScan bool) erro
 		}
 		if len(items) == 0 && len(subtags) == 0 {
 			if !sentAny {
-				// Signal empty delta completion so remote can checkpoint / compare digests.
-				return sess.sendMsg(SyncStateBatchMsg{
+				d, err := computeSyncDigestDB(sess.mgr.parent.db, sess.group.id)
+				if err != nil {
+					return err
+				}
+				return sess.sendMsgBlocking(SyncStateBatchMsg{
 					Kind:        SyncKindStateBatch,
 					BatchMaxRev: row.LocalRev,
 					More:        false,
 					FullScan:    fullScan,
+					StateDigest: &d,
 				})
 			}
 			return nil
 		}
 		sentAny = true
-		if err := sess.sendMsg(SyncStateBatchMsg{
+		var digestPtr *[32]byte
+		if !more {
+			d, err := computeSyncDigestDB(sess.mgr.parent.db, sess.group.id)
+			if err != nil {
+				return err
+			}
+			digestPtr = &d
+		}
+		if err := sess.sendMsgBlocking(SyncStateBatchMsg{
 			Kind:        SyncKindStateBatch,
 			Items:       items,
 			Subtags:     subtags,
 			BatchMaxRev: maxRev,
 			More:        more,
 			FullScan:    fullScan,
+			StateDigest: digestPtr,
 		}); err != nil {
 			return err
 		}
@@ -1687,11 +1818,23 @@ func (sess *syncPeerSession) onStateBatch(msg SyncStateBatchMsg) error {
 
 	// Queue any missing blobs for on-demand pull.
 	sess.sessMu.Lock()
-	if msg.BatchMaxRev > sess.remoteMaxRev {
-		sess.remoteMaxRev = msg.BatchMaxRev
+	if msg.FullScan && !msg.More {
+		sess.hadBlobMiss = false
 	}
-	if !msg.More {
-		sess.remoteBatchDone = true
+	if msg.StateDigest != nil {
+		sess.remoteDigest = *msg.StateDigest
+		sess.hasRemoteDigest = true
+	}
+	if !msg.Live {
+		if msg.BatchMaxRev > sess.remoteMaxRev {
+			sess.remoteMaxRev = msg.BatchMaxRev
+		}
+		if !msg.More {
+			sess.remoteBatchDone = true
+		}
+	} else if sess.remoteBatchDone && msg.BatchMaxRev > sess.remoteMaxRev {
+		// Only advance cursor on live pushes after initial/full delta completed.
+		sess.remoteMaxRev = msg.BatchMaxRev
 	}
 	for _, nb := range needBlobs {
 		sess.pendingByHash[nb.hash] = append(sess.pendingByHash[nb.hash], nb.item)
@@ -1755,11 +1898,15 @@ func (sess *syncPeerSession) pumpBlobPulls() {
 	}
 }
 
-func (sess *syncPeerSession) onBlobRequest(msg SyncBlobRequestMsg) error {
+func (sess *syncPeerSession) serveBlobRequest(msg SyncBlobRequestMsg) error {
 	hashHex := hex.EncodeToString(msg.ContentHash[:])
 	clipID, totalSize, ok, err := lookupAuthorizedSyncBlob(sess.mgr.parent.db, sess.group.id, hashHex)
-	if err != nil || !ok || totalSize < 0 || totalSize > sess.mgr.maxClipBytes() {
-		return sess.sendMsg(SyncBlobNotFoundMsg{
+	if err != nil {
+		// Transient DB error (e.g. SQLITE_BUSY) must not masquerade as blob_not_found.
+		return fmt.Errorf("lookup authorized blob: %w", err)
+	}
+	if !ok || totalSize < 0 || totalSize > sess.mgr.maxClipBytes() {
+		return sess.sendMsgBlocking(SyncBlobNotFoundMsg{
 			Kind:        SyncKindBlobNotFound,
 			ReqID:       msg.ReqID,
 			ContentHash: msg.ContentHash,
@@ -1767,7 +1914,7 @@ func (sess *syncPeerSession) onBlobRequest(msg SyncBlobRequestMsg) error {
 	}
 
 	chunkCount := expectedChunkCount(uint64(totalSize))
-	if err := sess.sendMsg(SyncBlobStartMsg{
+	if err := sess.sendMsgBlocking(SyncBlobStartMsg{
 		Kind:        SyncKindBlobStart,
 		ReqID:       msg.ReqID,
 		ContentHash: msg.ContentHash,
@@ -1779,7 +1926,7 @@ func (sess *syncPeerSession) onBlobRequest(msg SyncBlobRequestMsg) error {
 
 	hasher := sha256.New()
 	if totalSize == 0 {
-		if err := sess.sendMsg(SyncBlobChunkMsg{
+		if err := sess.sendMsgBlocking(SyncBlobChunkMsg{
 			Kind:  SyncKindBlobChunk,
 			ReqID: msg.ReqID,
 			Index: 0,
@@ -1800,15 +1947,18 @@ func (sess *syncPeerSession) onBlobRequest(msg SyncBlobRequestMsg) error {
 				`SELECT SUBSTR(CAST(data AS BLOB), ?, ?) FROM clips WHERE id = ? AND content_hash = ?`,
 				offset+1, want, clipID, hashHex,
 			).Scan(&chunk)
-			if err != nil || int64(len(chunk)) != want {
-				return sess.sendMsg(SyncBlobNotFoundMsg{
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && int64(len(chunk)) != want) {
+				return sess.sendMsgBlocking(SyncBlobNotFoundMsg{
 					Kind:        SyncKindBlobNotFound,
 					ReqID:       msg.ReqID,
 					ContentHash: msg.ContentHash,
 				})
 			}
+			if err != nil {
+				return fmt.Errorf("read blob chunk: %w", err)
+			}
 			hasher.Write(chunk)
-			if err := sess.sendMsg(SyncBlobChunkMsg{
+			if err := sess.sendMsgBlocking(SyncBlobChunkMsg{
 				Kind:  SyncKindBlobChunk,
 				ReqID: msg.ReqID,
 				Index: idx,
@@ -1823,13 +1973,13 @@ func (sess *syncPeerSession) onBlobRequest(msg SyncBlobRequestMsg) error {
 	var sum [32]byte
 	hasher.Sum(sum[:0])
 	if sum != msg.ContentHash {
-		return sess.sendMsg(SyncBlobNotFoundMsg{
+		return sess.sendMsgBlocking(SyncBlobNotFoundMsg{
 			Kind:        SyncKindBlobNotFound,
 			ReqID:       msg.ReqID,
 			ContentHash: msg.ContentHash,
 		})
 	}
-	return sess.sendMsg(SyncBlobEndMsg{
+	return sess.sendMsgBlocking(SyncBlobEndMsg{
 		Kind:   SyncKindBlobEnd,
 		ReqID:  msg.ReqID,
 		SHA256: sum,
@@ -1937,6 +2087,10 @@ func (sess *syncPeerSession) onBlobEnd(msg SyncBlobEndMsg) error {
 	}
 
 	// Atomically apply all pending items that were waiting for this blob.
+	var reQueue []struct {
+		hash [32]byte
+		item SyncItemState
+	}
 	if len(items) > 0 {
 		tx, err := beginWriteTx(sess.mgr.parent.db, "sync_items")
 		if err != nil {
@@ -1957,6 +2111,14 @@ func (sess *syncPeerSession) onBlobEnd(msg SyncBlobEndMsg) error {
 		for _, it := range items {
 			err := applyRemoteItemTx(tx, sess.group.id, sess.group.syncID[:], rootName, it, body, &gotSum, &rev, nowUnix, &out)
 			if err != nil {
+				var bn errSyncBlobNeeded
+				if errors.As(err, &bn) && bn.ContentHash != gotSum {
+					reQueue = append(reQueue, struct {
+						hash [32]byte
+						item SyncItemState
+					}{hash: bn.ContentHash, item: it})
+					continue
+				}
 				_ = tx.Rollback()
 				return err
 			}
@@ -1978,6 +2140,15 @@ func (sess *syncPeerSession) onBlobEnd(msg SyncBlobEndMsg) error {
 		}
 	}
 
+	if len(reQueue) > 0 {
+		sess.sessMu.Lock()
+		for _, rq := range reQueue {
+			sess.pendingByHash[rq.hash] = append(sess.pendingByHash[rq.hash], rq.item)
+			sess.enqueueBlobPullLocked(rq.hash)
+		}
+		sess.sessMu.Unlock()
+	}
+
 	sess.pumpBlobPulls()
 	return sess.maybeSendCheckpoint()
 }
@@ -1989,6 +2160,7 @@ func (sess *syncPeerSession) onBlobNotFound(msg SyncBlobNotFoundMsg) error {
 		delete(sess.inFlightPulls, msg.ReqID)
 		delete(sess.inFlightByHash, pull.contentHash)
 		delete(sess.pendingByHash, pull.contentHash)
+		sess.hadBlobMiss = true
 	}
 	sess.sessMu.Unlock()
 
@@ -2001,13 +2173,16 @@ func (sess *syncPeerSession) maybeSendCheckpoint() error {
 	sess.sessMu.Lock()
 	ready := sess.remoteBatchDone && len(sess.pendingByHash) == 0 && len(sess.inFlightPulls) == 0
 	ackedRev := sess.remoteMaxRev
+	hadMiss := sess.hadBlobMiss
 	sess.sessMu.Unlock()
 	if !ready {
 		return nil
 	}
 
 	now := time.Now().Unix()
-	_ = updateSyncPeerCursor(sess.mgr.parent.db, sess.group.id, sess.remotePeer.String(), ackedRev, now)
+	if !hadMiss {
+		_ = updateSyncPeerCursor(sess.mgr.parent.db, sess.group.id, sess.remotePeer.String(), ackedRev, now)
+	}
 	digest, err := computeSyncDigestDB(sess.mgr.parent.db, sess.group.id)
 	if err != nil {
 		return err
@@ -2015,6 +2190,10 @@ func (sess *syncPeerSession) maybeSendCheckpoint() error {
 
 	sess.sessMu.Lock()
 	matched := sess.hasRemoteDigest && sess.remoteDigest == digest
+	if matched {
+		sess.fullScanRequested = false
+		sess.hadBlobMiss = false
+	}
 	sess.sessMu.Unlock()
 	if matched {
 		_, _ = sess.mgr.parent.db.Exec(`UPDATE syncs SET last_synced_at = ? WHERE id = ?`, now, sess.group.id)
@@ -2035,15 +2214,28 @@ func (sess *syncPeerSession) onCheckpoint(msg SyncCheckpointMsg) error {
 	}
 	now := time.Now().Unix()
 	sess.sessMu.Lock()
+	prevMatched := sess.hasRemoteDigest && sess.remoteDigest == msg.StateDigest
 	sess.remoteDigest = msg.StateDigest
 	sess.hasRemoteDigest = true
+	ackedRev := sess.remoteMaxRev
 	pending := len(sess.pendingByHash) > 0 || len(sess.inFlightPulls) > 0
 	alreadyFullScanned := sess.fullScanRequested
 	if msg.StateDigest == digest {
+		sess.fullScanRequested = false
+		sess.hadBlobMiss = false
 		sess.sessMu.Unlock()
 		_, _ = sess.mgr.parent.db.Exec(`UPDATE syncs SET last_synced_at = ? WHERE id = ?`, now, sess.group.id)
 		sess.setSyncing(false)
 		sess.mgr.emitSyncUpdated(sess.group.id)
+		// If the peer's digest just converged to ours (e.g. after a live push),
+		// echo one checkpoint so the peer also exits "syncing" cleanly.
+		if !prevMatched {
+			return sess.sendMsg(SyncCheckpointMsg{
+				Kind:        SyncKindCheckpoint,
+				AckedRev:    ackedRev,
+				StateDigest: digest,
+			})
+		}
 		return nil
 	}
 	if !pending && !alreadyFullScanned {
@@ -2058,6 +2250,8 @@ func (sess *syncPeerSession) onCheckpoint(msg SyncCheckpointMsg) error {
 
 // broadcastToOtherPeers sends live state updates to all connected sessions in g
 // except excludePeer (pass "" to broadcast to all peers for a local mutation).
+// Respects both SyncStateBatchCap and MaxSyncBatchBytes with independent cursors
+// so neither items nor subtags are ever dropped or exceed MaxSyncFrameLen.
 func (sm *SyncManager) broadcastToOtherPeers(g *syncGroup, excludePeer peer.ID, items []SyncItemState, subtags []SyncSubtagState) {
 	if len(items) == 0 && len(subtags) == 0 {
 		return
@@ -2082,29 +2276,53 @@ func (sm *SyncManager) broadcastToOtherPeers(g *syncGroup, excludePeer peer.ID, 
 	if err != nil {
 		return
 	}
+	digest, err := computeSyncDigestDB(sm.parent.db, g.id)
+	if err != nil {
+		return
+	}
 
-	// Chunk large broadcasts so we stay under SyncStateBatchCap.
-	for i := 0; i < len(items) || i < len(subtags); {
+	itemIdx, subtagIdx := 0, 0
+	for itemIdx < len(items) || subtagIdx < len(subtags) {
 		var batchItems []SyncItemState
 		var batchSubtags []SyncSubtagState
-		rem := SyncStateBatchCap
-		if i < len(items) {
-			end := min(len(items), i+rem)
-			batchItems = items[i:end]
-			rem -= len(batchItems)
+		var batchBytes int
+		count := 0
+
+		for itemIdx < len(items) && count < SyncStateBatchCap {
+			raw, _ := items[itemIdx].CanonicalBytes()
+			if count > 0 && batchBytes+len(raw) > MaxSyncBatchBytes {
+				break
+			}
+			batchItems = append(batchItems, items[itemIdx])
+			batchBytes += len(raw)
+			count++
+			itemIdx++
 		}
-		if rem > 0 && i < len(subtags) {
-			end := min(len(subtags), i+rem)
-			batchSubtags = subtags[i:end]
+		for subtagIdx < len(subtags) && count < SyncStateBatchCap {
+			raw, _ := subtags[subtagIdx].CanonicalBytes()
+			if count > 0 && batchBytes+len(raw) > MaxSyncBatchBytes {
+				break
+			}
+			batchSubtags = append(batchSubtags, subtags[subtagIdx])
+			batchBytes += len(raw)
+			count++
+			subtagIdx++
 		}
-		i += SyncStateBatchCap
-		more := i < len(items) || i < len(subtags)
+
+		more := itemIdx < len(items) || subtagIdx < len(subtags)
+		var digestPtr *[32]byte
+		if !more {
+			d := digest
+			digestPtr = &d
+		}
 		msg := SyncStateBatchMsg{
 			Kind:        SyncKindStateBatch,
 			Items:       batchItems,
 			Subtags:     batchSubtags,
 			BatchMaxRev: row.LocalRev,
 			More:        more,
+			Live:        true,
+			StateDigest: digestPtr,
 		}
 		for _, s := range targets {
 			_ = s.sendMsg(msg)
@@ -2580,6 +2798,14 @@ func (sm *SyncManager) OnTagUpdated(tagID int64, oldName, newName, color string)
 			sm.emitSyncUpdated(g.id)
 			continue
 		}
+		var rootName string
+		if err := sm.parent.db.QueryRow(`SELECT name FROM tags WHERE id = ?`, g.localTagID).Scan(&rootName); err == nil {
+			if isDescendantOf(rootName, oldName) || (newName != "" && isDescendantOf(rootName, newName)) {
+				// An ancestor of this sync's local root tag was renamed; refresh UI label.
+				sm.emitSyncUpdated(g.id)
+				continue
+			}
+		}
 		sm.syncTagTreeChangeForGroup(g, oldName, newName, color)
 	}
 }
@@ -2643,11 +2869,18 @@ func (sm *SyncManager) syncTagTreeChangeForGroup(g *syncGroup, oldName, newName,
 	} else {
 		// Case 2: Subtag deleted, renamed within subtree, moved out, or moved in.
 		if wasIn && oldRel != "" {
-			// Tombstone oldRel and all its descendant sync_subtags.
-			rows, err := tx.Query(
-				`SELECT rel_path, state_cbor FROM sync_subtags WHERE sync_row_id = ? AND deleted = 0 AND (rel_path = ? OR `+underTagSQL("rel_path")+`)`,
-				g.id, oldRel, oldRel, oldRel,
-			)
+			// DeleteTag deletes ONLY the single tag (leaving child tags intact),
+			// whereas rename/move cascades to descendants.
+			var query string
+			var args []any
+			if newName == "" {
+				query = `SELECT rel_path, state_cbor FROM sync_subtags WHERE sync_row_id = ? AND deleted = 0 AND rel_path = ?`
+				args = []any{g.id, oldRel}
+			} else {
+				query = `SELECT rel_path, state_cbor FROM sync_subtags WHERE sync_row_id = ? AND deleted = 0 AND (rel_path = ? OR ` + underTagSQL("rel_path") + `)`
+				args = []any{g.id, oldRel, oldRel, oldRel}
+			}
+			rows, err := tx.Query(query, args...)
 			if err != nil {
 				return
 			}
@@ -2677,12 +2910,22 @@ func (sm *SyncManager) syncTagTreeChangeForGroup(g *syncGroup, oldName, newName,
 			}
 		}
 
-		if isIn && newRel != "" {
-			// Upsert newRel and any current descendant tags under newName.
-			rows, err := tx.Query(
-				`SELECT name, COALESCE(color, '') FROM tags WHERE name = ? OR `+underTagSQL("name"),
-				newName, newName, newName,
-			)
+		if isIn {
+			// Upsert newRel (if non-empty) and all current live descendant tags
+			// under newName (including when merging a tag directly into rootName).
+			var rows *sql.Rows
+			var err error
+			if newRel != "" {
+				rows, err = tx.Query(
+					`SELECT name, COALESCE(color, '') FROM tags WHERE name = ? OR `+underTagSQL("name"),
+					newName, newName, newName,
+				)
+			} else {
+				rows, err = tx.Query(
+					`SELECT name, COALESCE(color, '') FROM tags WHERE `+underTagSQL("name"),
+					rootName, rootName,
+				)
+			}
 			if err != nil {
 				return
 			}
@@ -2703,6 +2946,11 @@ func (sm *SyncManager) syncTagTreeChangeForGroup(g *syncGroup, oldName, newName,
 				existing, found, err := loadSyncSubtagTx(tx, g.id, rel)
 				if err != nil {
 					return
+				}
+				// When merging into rootName, only upsert subtags that are missing
+				// or were previously deleted (avoid churning unchanged live subtags).
+				if newRel == "" && found && !existing.Deleted {
+					continue
 				}
 				hlc := g.clock.Now()
 				st := SyncSubtagState{

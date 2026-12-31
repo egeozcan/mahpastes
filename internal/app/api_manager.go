@@ -2168,6 +2168,7 @@ func (am *APIManager) handleArchiveClip(w http.ResponseWriter, r *http.Request) 
 	if am.app.pluginManager != nil {
 		am.app.emitPluginEvent("clip:archived", map[string]interface{}{"id": id})
 	}
+	am.app.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged([]int64{id}) })
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -2195,6 +2196,7 @@ func (am *APIManager) handleUnarchiveClip(w http.ResponseWriter, r *http.Request
 	if am.app.pluginManager != nil {
 		am.app.emitPluginEvent("clip:unarchived", map[string]interface{}{"id": id})
 	}
+	am.app.spawnSyncHook(func(s *SyncManager) { s.OnClipArchiveChanged([]int64{id}) })
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -4818,8 +4820,9 @@ func (am *APIManager) handleStartSync(w http.ResponseWriter, r *http.Request) {
 		am.jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	am.jsonOK(w, info)
+	_ = json.NewEncoder(w).Encode(info)
 }
 
 func (am *APIManager) handleJoinSync(w http.ResponseWriter, r *http.Request) {
@@ -4854,8 +4857,9 @@ func (am *APIManager) handleJoinSyncCreate(w http.ResponseWriter, r *http.Reques
 		am.jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	am.jsonOK(w, info)
+	_ = json.NewEncoder(w).Encode(info)
 }
 
 func (am *APIManager) handleTestSyncConnection(w http.ResponseWriter, r *http.Request) {
