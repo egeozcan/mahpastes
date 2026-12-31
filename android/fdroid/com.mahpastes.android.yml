@@ -1,12 +1,13 @@
 Categories:
-  - Connectivity
-  - System
+  - Clipboard
+  - Cloud Storage & File Sync
 License: MIT
 AuthorName: Ege Özcan
 WebSite: https://mahpastes.com
 SourceCode: https://github.com/egeozcan/mahpastes
 IssueTracker: https://github.com/egeozcan/mahpastes/issues
 Changelog: https://github.com/egeozcan/mahpastes/releases
+
 AutoName: Mahpastes
 
 RepoType: git
@@ -15,14 +16,14 @@ Repo: https://github.com/egeozcan/mahpastes.git
 Builds:
   - versionName: 1.10.1
     versionCode: 2
-    commit: v1.10.1
+    commit: 549458c082a4245b3d4a1681f1edadb401f0b99e
     subdir: android/app
     sudo:
       - apt-get update
-      - apt-get install -y golang-go gcc libc6-dev
+      - apt-get install -y gcc libc-dev
+      - apt-get install -y -t trixie-backports golang-go
     gradle:
       - yes
-    ndk: 27.2.12479018
     srclibs:
       - go@go1.26.11
     rm:
@@ -32,25 +33,17 @@ Builds:
       - packaging
       - plugins
       - examples
-    prebuild:
+    build:
       - pushd $$go$$/src
       - ./make.bash
       - popd
-      - export GOROOT="$$go$$"
+      - export GOROOT=$$go$$
       - export GOPATH="$HOME/go"
       - export PATH="$GOROOT/bin:$GOPATH/bin:$PATH"
-      - pushd ../..
-      - go mod download
-      - popd
-    build:
-      - export GOROOT="$$go$$"
-      - export GOPATH="$HOME/go"
-      - export PATH="$GOROOT/bin:$GOPATH/bin:$PATH"
-      - export ANDROID_NDK_HOME="$$NDK$$"
-      - export GOPROXY=off
-      - pushd ../..
+      - export ANDROID_NDK_HOME=$$NDK$$
+      - cd ../..
       - bash scripts/android/build-go-core.sh
-      - popd
+    ndk: r27c
 
 AutoUpdateMode: Version v%v
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
