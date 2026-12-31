@@ -1043,11 +1043,11 @@ export namespace app {
 	    preview: string;
 	    slot: number;
 	    mode: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new QuickPasteClip(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -1198,6 +1198,7 @@ export namespace app {
 	    scope: string;
 	    follow_id?: number;
 	    publication_id?: number;
+	    sync_id?: number;
 	    message: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1211,6 +1212,7 @@ export namespace app {
 	        this.scope = source["scope"];
 	        this.follow_id = source["follow_id"];
 	        this.publication_id = source["publication_id"];
+	        this.sync_id = source["sync_id"];
 	        this.message = source["message"];
 	    }
 	}
@@ -1244,6 +1246,38 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.clip_id = source["clip_id"];
 	        this.abs_path = source["abs_path"];
+	    }
+	}
+	export class SyncInfo {
+	    id: number;
+	    local_tag_id: number;
+	    local_tag_name: string;
+	    invite_string: string;
+	    status: string;
+	    paused: boolean;
+	    online_peers: number;
+	    known_peers: number;
+	    clip_count: number;
+	    last_synced_at?: number;
+	    created_at: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.local_tag_id = source["local_tag_id"];
+	        this.local_tag_name = source["local_tag_name"];
+	        this.invite_string = source["invite_string"];
+	        this.status = source["status"];
+	        this.paused = source["paused"];
+	        this.online_peers = source["online_peers"];
+	        this.known_peers = source["known_peers"];
+	        this.clip_count = source["clip_count"];
+	        this.last_synced_at = source["last_synced_at"];
+	        this.created_at = source["created_at"];
 	    }
 	}
 	
@@ -1737,11 +1771,11 @@ export namespace main {
 	    id: string;
 	    label: string;
 	    detail: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PasteOption(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -1752,17 +1786,17 @@ export namespace main {
 	export class PasteOptions {
 	    revision: string;
 	    options: PasteOption[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PasteOptions(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.revision = source["revision"];
 	        this.options = this.convertValues(source["options"], PasteOption);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1879,11 +1913,11 @@ export namespace main {
 	    platform: string;
 	    target: string;
 	    hint: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new QuickPasteInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.raise = source["raise"];
@@ -1901,11 +1935,11 @@ export namespace main {
 	    id: number;
 	    format?: string;
 	    copy_only: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new QuickPasteRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.action = source["action"];
@@ -1922,11 +1956,11 @@ export namespace main {
 	    more?: boolean;
 	    options?: PasteOption[];
 	    thumbnail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new QuickPasteResponse(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.clips = this.convertValues(source["clips"], app.QuickPasteClip);
@@ -1934,7 +1968,7 @@ export namespace main {
 	        this.options = this.convertValues(source["options"], PasteOption);
 	        this.thumbnail = source["thumbnail"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1988,6 +2022,7 @@ export namespace main {
 	export class ShareStatus {
 	    shares: app.ShareInfo[];
 	    follows: app.FollowInfo[];
+	    syncs: app.SyncInfo[];
 	
 	    static createFrom(source: any = {}) {
 	        return new ShareStatus(source);
@@ -1997,6 +2032,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.shares = this.convertValues(source["shares"], app.ShareInfo);
 	        this.follows = this.convertValues(source["follows"], app.FollowInfo);
+	        this.syncs = this.convertValues(source["syncs"], app.SyncInfo);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

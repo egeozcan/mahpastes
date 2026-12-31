@@ -1,6 +1,7 @@
 // Share view renderer + modal logic. Depends on window.go.main.ShareService
 // and the vendored qrcode global.
 (function () {
+  const syncList = document.getElementById('share-syncs-list');
   const pubList = document.getElementById('share-publications-list');
   const followList = document.getElementById('share-follows-list');
   const shareIndicator = document.getElementById('share-indicator');
@@ -9,6 +10,11 @@
   const pickerSec = document.getElementById('create-share-picker-section');
   const resultSec = document.getElementById('create-share-result-section');
   const tagSelect = document.getElementById('create-share-tag-select');
+  const modeShareRadio = document.getElementById('create-share-mode-share');
+  const modeSyncRadio = document.getElementById('create-share-mode-sync');
+  const resultLabel = document.getElementById('create-share-result-label');
+  const resultDesc = document.getElementById('create-share-result-desc');
+  const resultWarn = document.getElementById('create-share-result-warn');
   const stringBox = document.getElementById('create-share-string-box');
   const qrBox = document.getElementById('create-share-qr-box');
   const confirmBtn = document.getElementById('create-share-confirm-btn');
@@ -23,12 +29,14 @@
   const followConfirmBtn = document.getElementById('follow-share-confirm-btn');
   const followInvalid = document.getElementById('follow-share-invalid');
   const followSelf = document.getElementById('follow-share-self');
+  const followSyncNotice = document.getElementById('follow-sync-notice');
   const followConnecting = document.getElementById('follow-share-connecting');
   const followUnreachable = document.getElementById('follow-share-unreachable');
   const followUnreachableMsg = document.getElementById('follow-share-unreachable-msg');
   const followRetryBtn = document.getElementById('follow-share-retry-btn');
   const followAnywayBtn = document.getElementById('follow-share-follow-anyway-btn');
 
+  const addSyncBtn = document.getElementById('add-sync-btn');
   const addShareBtn = document.getElementById('add-share-btn');
   const addFollowBtn = document.getElementById('add-follow-btn');
 
@@ -148,19 +156,71 @@
     });
   }
 
+  function syncStatusPill(s) {
+    if (s.paused || s.status === 'paused') return '<span class="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5"></span>Paused';
+    if (s.status === 'syncing') return '<span class="inline-block w-1.5 h-1.5 rounded-full bg-sky-500 mr-1.5 animate-pulse"></span>Syncing…';
+    if (s.status === 'synced') return `<span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5"></span>Synced · ${s.online_peers} peer${s.online_peers === 1 ? '' : 's'} online`;
+    if (s.known_peers > 0) return `<span class="inline-block w-1.5 h-1.5 rounded-full bg-stone-400 mr-1.5"></span>Waiting for peers · ${s.known_peers} known`;
+    return '<span class="inline-block w-1.5 h-1.5 rounded-full bg-stone-400 mr-1.5"></span>Waiting for peers';
+  }
+
+  function renderSyncs(syncs) {
+    if (!syncList) return;
+    syncList.innerHTML = '';
+    if (syncs.length === 0) {
+      syncList.appendChild(emptyRow('No two-way synced tags yet. Sync a tag to keep its clips, subtags, edits, and deletes in sync across devices.'));
+      return;
+    }
+    syncs.forEach(s => {
+      const li = document.createElement('li');
+      li.className = 'bg-white border border-stone-200 rounded-md px-4 py-3 flex items-center justify-between gap-3';
+      const status = syncStatusPill(s);
+      const lastSync = s.last_synced_at ? `last synced ${relTime(s.last_synced_at)}` : `since ${relTime(s.created_at)}`;
+      const refreshBtn = s.paused
+        ? ''
+        : `<button class="sync-reconnect border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" aria-label="Sync now" title="Sync now">${ICON_REFRESH}Sync now</button>`;
+      const pauseBtn = `<button class="sync-toggle-pause border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" data-paused="${s.paused ? '1' : '0'}" aria-label="${s.paused ? 'Resume sync' : 'Pause sync'}" title="${s.paused ? 'Resume sync' : 'Pause sync'}">${s.paused ? ICON_PLAY : ICON_PAUSE}${s.paused ? 'Resume' : 'Pause'}</button>`;
+      const copyInviteBtn = s.invite_string
+        ? `<button class="sync-copy-invite border border-stone-200 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md" data-id="${s.id}" data-invite="${escapeHTML(s.invite_string)}">Copy invite</button>`
+        : '';
+      li.innerHTML = `
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-sm font-medium text-stone-800 truncate">${escapeHTML(s.local_tag_name)}</span>
+            <span class="text-[10px] font-medium text-stone-500 bg-stone-100 border border-stone-200 rounded px-1.5 py-0.5 shrink-0">Two-way</span>
+          </div>
+          <div class="text-[11px] text-stone-500">${status} · ${s.clip_count} clip${s.clip_count === 1 ? '' : 's'} · ${lastSync}</div>
+        </div>
+        <div class="flex gap-2 shrink-0 flex-wrap justify-end">
+          <button class="sync-logs border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" data-name="${escapeHTML(s.local_tag_name)}" aria-label="View logs" title="View logs">${ICON_LOGS}Logs</button>
+          ${refreshBtn}
+          ${pauseBtn}
+          ${copyInviteBtn}
+          <button class="sync-stop border border-stone-200 hover:bg-red-50 hover:border-red-300 text-stone-600 hover:text-red-600 text-[11px] font-medium py-1.5 px-3 rounded-md" data-id="${s.id}">Stop</button>
+        </div>`;
+      syncList.appendChild(li);
+    });
+  }
+
   async function refresh() {
     try {
       const status = await window.go.main.ShareService.GetShareStatus();
+      renderSyncs(status.syncs || []);
       renderPublications(status.shares || []);
       renderFollows(status.follows || []);
-      updateIndicator((status.shares && status.shares.length > 0) || (status.follows && status.follows.length > 0));
+      updateIndicator(
+        (status.syncs && status.syncs.length > 0) ||
+        (status.shares && status.shares.length > 0) ||
+        (status.follows && status.follows.length > 0)
+      );
     } catch (e) {
       console.error('share: refresh failed', e);
       // Blank lists read as "nothing shared"; say the load failed instead.
       // Only over lists that show nothing real: a transient failure must not
       // replace what a later refresh will confirm.
-      const showsNothing = (list) => !list.querySelector('li:not([data-share-empty])');
-      if (showsNothing(pubList) && showsNothing(followList)) {
+      const showsNothing = (list) => !list || !list.querySelector('li:not([data-share-empty])');
+      if (showsNothing(syncList) && showsNothing(pubList) && showsNothing(followList)) {
+        if (syncList) syncList.innerHTML = '';
         pubList.innerHTML = '';
         followList.innerHTML = '';
         pubList.appendChild(emptyRow('Could not load sharing status: ' + ((e && e.message) || String(e))));
@@ -171,7 +231,7 @@
   // Open create-share modal: fill tag picker fresh each time.
   // Extracted so folder-context-menu (Share action) can open the modal
   // with a tag pre-selected via openShareFlowForTag(tagID).
-  async function openShareModalForTag(preselectTagID) {
+  async function openShareModalForTag(preselectTagID, defaultMode = 'share') {
     try {
       const tags = await window.go.main.App.GetTags();
       if (!tags || tags.length === 0) {
@@ -191,6 +251,10 @@
       if (preselectTagID !== undefined && preselectTagID !== null) {
         tagSelect.value = String(preselectTagID);
       }
+      if (modeShareRadio && modeSyncRadio) {
+        modeSyncRadio.checked = (defaultMode === 'sync');
+        modeShareRadio.checked = (defaultMode !== 'sync');
+      }
       pickerSec.classList.remove('hidden');
       resultSec.classList.add('hidden');
       qrBox.classList.add('hidden');
@@ -203,11 +267,12 @@
     }
   }
 
-  addShareBtn.addEventListener('click', () => openShareModalForTag());
+  if (addSyncBtn) addSyncBtn.addEventListener('click', () => openShareModalForTag(null, 'sync'));
+  addShareBtn.addEventListener('click', () => openShareModalForTag(null, 'share'));
 
   async function openShareFlowForTag(tagID) {
     if (typeof switchView === 'function') switchView('share');
-    await openShareModalForTag(tagID);
+    await openShareModalForTag(tagID, 'share');
   }
   window.openShareFlowForTag = openShareFlowForTag;
 
@@ -225,12 +290,24 @@
       if (typeof showToast === 'function') showToast('Pick a tag first.', 'error');
       return;
     }
-    // A second click while StartShare is in flight would start it twice.
+    const isSyncMode = !!(modeSyncRadio && modeSyncRadio.checked);
+    // A second click while StartShare/StartSync is in flight would start it twice.
     if (confirmBtn.disabled) return;
     confirmBtn.disabled = true;
     try {
-      const info = await window.go.main.ShareService.StartShare(tagID);
-      stringBox.textContent = info.share_string;
+      if (isSyncMode) {
+        const info = await window.go.main.ShareService.StartSync(tagID);
+        stringBox.textContent = info.invite_string;
+        if (resultLabel) resultLabel.textContent = 'Sync invite link';
+        if (resultDesc) resultDesc.textContent = 'Paste this on another device to keep this tag and its subtags synced both ways (includes existing clips).';
+        if (resultWarn) resultWarn.textContent = '⚠ Treat this like a password. Anyone with this invite link can read, edit, and delete clips in this synced tag.';
+      } else {
+        const info = await window.go.main.ShareService.StartShare(tagID);
+        stringBox.textContent = info.share_string;
+        if (resultLabel) resultLabel.textContent = 'Share link';
+        if (resultDesc) resultDesc.textContent = "Anyone with this link can follow. Forward-only — they won't see past clips.";
+        if (resultWarn) resultWarn.textContent = '⚠ Treat this like a password. It contains the decryption key.';
+      }
       pickerSec.classList.add('hidden');
       resultSec.classList.remove('hidden');
       await refresh();
@@ -238,7 +315,7 @@
       // Surface the Go error via toast — alert() is unreliable in the
       // Wails webview on macOS and silently swallows the message.
       const msg = (e && e.message) ? e.message : String(e);
-      console.error('share: StartShare failed', e);
+      console.error('share: create failed', e);
       if (typeof showToast === 'function') showToast(msg, 'error');
     } finally {
       confirmBtn.disabled = false;
@@ -275,6 +352,93 @@
     qrBox.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
     qrBox.classList.remove('hidden');
     qrToggleBtn.textContent = 'Hide QR';
+  });
+
+  // Two-Way Sync list actions (delegation).
+  if (syncList) syncList.addEventListener('click', async (e) => {
+    const logsBtn = e.target.closest('.sync-logs');
+    if (logsBtn) {
+      openShareLogsModal({
+        syncID: parseInt(logsBtn.dataset.id, 10),
+        title: `Sync logs · ${logsBtn.dataset.name || 'sync'}`,
+      });
+      return;
+    }
+    const reconnect = e.target.closest('.sync-reconnect');
+    if (reconnect) {
+      const sid = parseInt(reconnect.dataset.id, 10);
+      reconnect.disabled = true;
+      reconnect.classList.add('opacity-50');
+      try {
+        await window.go.main.ShareService.ReconnectSync(sid);
+        if (typeof showToast === 'function') showToast('Syncing now…');
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        if (typeof showToast === 'function') showToast('Sync refresh failed: ' + msg, 'error');
+      } finally {
+        setTimeout(() => {
+          reconnect.disabled = false;
+          reconnect.classList.remove('opacity-50');
+        }, 1200);
+      }
+      return;
+    }
+    const togglePause = e.target.closest('.sync-toggle-pause');
+    if (togglePause) {
+      const sid = parseInt(togglePause.dataset.id, 10);
+      const paused = togglePause.dataset.paused === '1';
+      togglePause.disabled = true;
+      try {
+        if (paused) {
+          await window.go.main.ShareService.ResumeSync(sid);
+          if (typeof showToast === 'function') showToast('Sync resumed.');
+        } else {
+          await window.go.main.ShareService.PauseSync(sid);
+          if (typeof showToast === 'function') showToast('Sync paused.');
+        }
+        await refresh();
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        if (typeof showToast === 'function') showToast((paused ? 'Resume' : 'Pause') + ' failed: ' + msg, 'error');
+      } finally {
+        setTimeout(() => { togglePause.disabled = false; }, 800);
+      }
+      return;
+    }
+    const copy = e.target.closest('.sync-copy-invite');
+    if (copy) {
+      if (await copyTextQuietly(copy.dataset.invite)) {
+        copy.textContent = 'Copied';
+        setTimeout(() => copy.textContent = 'Copy invite', 1500);
+      } else if (typeof showToast === 'function') {
+        showToast('Could not copy the invite link.', 'error');
+      }
+      return;
+    }
+    const stop = e.target.closest('.sync-stop');
+    if (stop) {
+      const sid = parseInt(stop.dataset.id, 10);
+      if (stop.dataset.arm !== '1') {
+        stop.dataset.arm = '1';
+        const orig = stop.textContent;
+        stop.textContent = 'Click again to stop';
+        const timer = setTimeout(() => {
+          stop.dataset.arm = '';
+          stop.textContent = orig;
+        }, 4000);
+        stop.dataset.armTimer = String(timer);
+        return;
+      }
+      clearTimeout(parseInt(stop.dataset.armTimer, 10));
+      try {
+        await window.go.main.ShareService.StopSync(sid);
+        if (typeof showToast === 'function') showToast('Sync stopped. Local clips were kept.');
+        await refresh();
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        if (typeof showToast === 'function') showToast('Stop sync failed: ' + msg, 'error');
+      }
+    }
   });
 
   // Publication list actions (delegation).
@@ -348,27 +512,36 @@
     }
   });
 
-  // --- Follow modal ---
+  // --- Unified Follow / Join Sync modal ---
 
-  // Client-side format check for the pasted share string. Keeps bogus input
-  // from firing a backend round-trip. The server does real validation.
-  function parseShareStringClientSide(s) {
-    if (!s || !s.startsWith('mp-share:v1:')) return null;
-    const blob = s.substring('mp-share:v1:'.length);
-    if (!/^[A-Za-z0-9_-]+$/.test(blob)) return null;
-    return true;
+  // Client-side format check for mp-share:v1: or mp-sync:v1: links.
+  // Returns 'share' | 'sync' | null.
+  function detectLinkMode(s) {
+    if (!s) return null;
+    if (s.startsWith('mp-share:v1:')) {
+      const blob = s.substring('mp-share:v1:'.length);
+      return (blob && /^[A-Za-z0-9_-]+$/.test(blob)) ? 'share' : null;
+    }
+    if (s.startsWith('mp-sync:v1:')) {
+      const blob = s.substring('mp-sync:v1:'.length);
+      return (blob && /^[A-Za-z0-9_-]+$/.test(blob)) ? 'sync' : null;
+    }
+    return null;
   }
 
   // Translate a raw error message from the Wails boundary into a UI state.
   // Wails serializes Go errors to plain strings so we pattern-match on
-  // stable substrings produced by share_manager.go.
+  // stable substrings produced by share_manager.go and sync_manager.go.
   function mapShareError(raw) {
     const s = String((raw && raw.message) || raw || '').toLowerCase();
-    if (s.includes('cannot follow your own share')) {
-      return { kind: 'self', msg: "This is your own share — you can't follow yourself." };
+    if (s.includes('cannot follow your own share') || s.includes("can't join yourself")) {
+      return { kind: 'self', msg: "This is your own link — you can't connect to yourself." };
     }
-    if (s.includes('invalid share string') || s.includes('peer id')) {
-      return { kind: 'invalid', msg: 'Not a valid share link.' };
+    if (s.includes('invalid share string') || s.includes('invalid sync invite') || s.includes('peer id')) {
+      return { kind: 'invalid', msg: 'Not a valid share or sync link.' };
+    }
+    if (s.includes('already syncing this group')) {
+      return { kind: 'generic', msg: String((raw && raw.message) || raw) };
     }
     if (s.includes('initial dial') || s.includes('dht find peer') ||
         s.includes('dial') || s.includes('connect')) {
@@ -380,13 +553,24 @@
   // Modal state machine. `followAnywayArmed` is a sticky flag that lets the
   // user proceed through the tag-picker after an unreachable error.
   let followState = 'idle';
+  let followMode = 'share'; // 'share' | 'sync'
   let followAnywayArmed = false;
-  let latestReqID = 0;         // race guard — stale TestFollowConnection results are discarded
+  let latestReqID = 0;         // race guard — stale probe results are discarded
   let connectDebounceTimer = null;
   let autocompleteHandle = null;
 
   function hide(...els) { els.forEach(el => el && el.classList.add('hidden')); }
   function show(...els) { els.forEach(el => el && el.classList.remove('hidden')); }
+
+  function syncModeButtonLabels() {
+    if (followMode === 'sync') {
+      followConfirmBtn.textContent = 'Join Sync';
+      if (followAnywayBtn) followAnywayBtn.textContent = 'Join anyway';
+    } else {
+      followConfirmBtn.textContent = 'Follow';
+      if (followAnywayBtn) followAnywayBtn.textContent = 'Follow anyway';
+    }
+  }
 
   function updateConfirmEnabled() {
     const tagOK = window.TagAutocomplete && window.TagAutocomplete.isCreatableName(followTagInput.value);
@@ -396,8 +580,9 @@
 
   function setFollowState(s, ctx) {
     followState = s;
-    hide(followInvalid, followSelf, followConnecting, followUnreachable, followTagSec, followErr);
+    hide(followInvalid, followSelf, followSyncNotice, followConnecting, followUnreachable, followTagSec, followErr);
     followAnywayArmed = false;
+    syncModeButtonLabels();
 
     switch (s) {
       case 'idle':
@@ -406,25 +591,27 @@
         show(followInvalid);
         break;
       case 'connecting':
+        if (followMode === 'sync') show(followSyncNotice);
         show(followConnecting);
         break;
       case 'connected':
+        if (followMode === 'sync') show(followSyncNotice);
         show(followTagSec);
-        // Focus the tag input so the user can start typing immediately.
-        // RAF ensures the element is visible before the browser processes focus.
         requestAnimationFrame(() => followTagInput.focus());
         break;
       case 'selfFollow':
         show(followSelf);
         break;
       case 'unreachable':
+        if (followMode === 'sync') show(followSyncNotice);
         if (ctx && ctx.msg) followUnreachableMsg.textContent = ctx.msg;
         show(followUnreachable);
-        // followAnywayArmed is set separately by the click handler; when armed
-        // we also reveal the tag section.
+        break;
+      case 'error':
+        if (ctx && ctx.msg) followErr.textContent = ctx.msg;
+        show(followErr);
         break;
       case 'committing':
-        // Visible blocks stay as-is; just lock the inputs.
         break;
     }
     updateConfirmEnabled();
@@ -443,17 +630,23 @@
     clearTimeout(connectDebounceTimer);
     followString.value = '';
     followTagInput.value = '';
+    followMode = 'share';
     followAnywayArmed = false;
-    followConfirmBtn.textContent = 'Follow';
+    syncModeButtonLabels();
     setFollowState('idle');
     if (autocompleteHandle) { autocompleteHandle.destroy(); autocompleteHandle = null; }
   }
 
-  async function runConnect(shareStr) {
+  async function runConnect(linkStr, mode) {
     const my = ++latestReqID;
+    followMode = mode;
     setFollowState('connecting');
     try {
-      await window.go.main.ShareService.TestFollowConnection(shareStr);
+      if (mode === 'sync') {
+        await window.go.main.ShareService.TestSyncConnection(linkStr);
+      } else {
+        await window.go.main.ShareService.TestFollowConnection(linkStr);
+      }
       if (my !== latestReqID) return;
       setFollowState('connected');
     } catch (e) {
@@ -461,6 +654,7 @@
       const mapped = mapShareError(e);
       if (mapped.kind === 'self') setFollowState('selfFollow');
       else if (mapped.kind === 'invalid') setFollowState('invalidFormat');
+      else if (mapped.kind === 'generic') setFollowState('error', { msg: mapped.msg });
       else setFollowState('unreachable', { msg: mapped.msg });
     }
   }
@@ -499,20 +693,23 @@
     clearTimeout(connectDebounceTimer);
 
     const val = followString.value.trim();
-    if (!val) { setFollowState('idle'); return; }
-    if (!parseShareStringClientSide(val)) { setFollowState('invalidFormat'); return; }
+    if (!val) { followMode = 'share'; setFollowState('idle'); return; }
+    const mode = detectLinkMode(val);
+    if (!mode) { followMode = 'share'; setFollowState('invalidFormat'); return; }
+    followMode = mode;
 
     // 400ms debounce before hitting the backend — pastes land as a single
     // input event so the delay only matters if the user keeps typing.
-    connectDebounceTimer = setTimeout(() => runConnect(val), 400);
+    connectDebounceTimer = setTimeout(() => runConnect(val, mode), 400);
   });
 
   followTagInput.addEventListener('input', updateConfirmEnabled);
 
   followRetryBtn.addEventListener('click', () => {
     const val = followString.value.trim();
-    if (!val || !parseShareStringClientSide(val)) return;
-    runConnect(val);
+    const mode = detectLinkMode(val);
+    if (!val || !mode) return;
+    runConnect(val, mode);
   });
 
   followAnywayBtn.addEventListener('click', () => {
@@ -527,24 +724,31 @@
       show(followErr);
       return;
     }
+    const mode = detectLinkMode(s) || followMode;
     const usingFallback = (followState === 'unreachable' && followAnywayArmed);
     const prevState = followState;
     setFollowState('committing');
     followConfirmBtn.disabled = true;
     const origLabel = followConfirmBtn.textContent;
-    followConfirmBtn.textContent = 'Following…';
+    followConfirmBtn.textContent = mode === 'sync' ? 'Joining…' : 'Following…';
     try {
-      if (usingFallback) {
-        await window.go.main.ShareService.FollowWithoutDial(s, tagName);
+      if (mode === 'sync') {
+        if (usingFallback) {
+          await window.go.main.ShareService.JoinSyncWithoutDial(s, tagName);
+        } else {
+          await window.go.main.ShareService.JoinSync(s, tagName);
+        }
       } else {
-        await window.go.main.ShareService.Follow(s, tagName);
+        if (usingFallback) {
+          await window.go.main.ShareService.FollowWithoutDial(s, tagName);
+        } else {
+          await window.go.main.ShareService.Follow(s, tagName);
+        }
       }
       closeFollowShareModal();
       await refresh();
+      if (typeof loadTags === 'function') loadTags();
     } catch (e) {
-      // Restore state so the user can adjust input and retry. Show the raw
-      // (mapped) error inline; if it's an unreachable kind, also re-reveal
-      // the unreachable block with Retry/Follow-anyway.
       const mapped = mapShareError(e);
       setFollowState(prevState);
       followConfirmBtn.textContent = origLabel;
@@ -728,7 +932,7 @@
   const shareLogsRefreshBtn = document.getElementById('share-logs-refresh-btn');
 
   // State of the currently open logs view so Refresh knows what to re-fetch.
-  let shareLogsFilter = { followID: 0, publicationID: 0 };
+  let shareLogsFilter = { followID: 0, publicationID: 0, syncID: 0 };
   const shareLogsFocus = createModalFocus(shareLogsModal);
 
   function levelStyles(level) {
@@ -745,10 +949,15 @@
 
   async function loadShareLogs() {
     try {
-      const entries = await window.go.main.ShareService.GetShareLogs(
-        shareLogsFilter.followID || 0,
-        shareLogsFilter.publicationID || 0,
-      );
+      let entries;
+      if (shareLogsFilter.syncID > 0) {
+        entries = await window.go.main.ShareService.GetSyncLogs(shareLogsFilter.syncID);
+      } else {
+        entries = await window.go.main.ShareService.GetShareLogs(
+          shareLogsFilter.followID || 0,
+          shareLogsFilter.publicationID || 0,
+        );
+      }
       renderShareLogs(entries || []);
     } catch (e) {
       console.error('share: GetShareLogs failed', e);
@@ -767,10 +976,10 @@
     }).join('');
   }
 
-  function openShareLogsModal({ followID = 0, publicationID = 0, title = 'Share logs' } = {}) {
-    shareLogsFilter = { followID, publicationID };
+  function openShareLogsModal({ followID = 0, publicationID = 0, syncID = 0, title = 'Share logs' } = {}) {
+    shareLogsFilter = { followID, publicationID, syncID };
     shareLogsTitle.textContent = title;
-    shareLogsSubtitle.textContent = (followID || publicationID)
+    shareLogsSubtitle.textContent = (followID || publicationID || syncID)
       ? 'Filtered log entries, newest first. In-memory only — cleared on app restart.'
       : 'Recent share-system events, newest first. In-memory only — cleared on app restart.';
     shareLogsModal.removeAttribute('inert');
@@ -798,6 +1007,31 @@
     window.runtime.EventsOn('share:publication-removed', refresh);
     window.runtime.EventsOn('share:follow-updated', refresh);
     window.runtime.EventsOn('share:follow-removed', refresh);
+    window.runtime.EventsOn('share:sync-updated', refresh);
+
+    // Coalesce live two-way sync gallery/tag updates so bursts trigger one reload.
+    let syncUITimer = null;
+    let syncNeedClips = false;
+    let syncNeedTags = false;
+    const scheduleSyncUIRefresh = (clips, tags) => {
+      if (clips) syncNeedClips = true;
+      if (tags) syncNeedTags = true;
+      if (syncUITimer) return;
+      syncUITimer = setTimeout(() => {
+        syncUITimer = null;
+        const doClips = syncNeedClips;
+        const doTags = syncNeedTags;
+        syncNeedClips = false;
+        syncNeedTags = false;
+        refresh();
+        if (doTags && typeof loadTags === 'function') loadTags();
+        if (doClips && typeof loadClips === 'function') loadClips();
+      }, 250);
+    };
+    window.runtime.EventsOn('clip:created', (d) => { if (d && d.source === 'sync') scheduleSyncUIRefresh(true, false); });
+    window.runtime.EventsOn('clip:updated', (d) => { if (d && d.source === 'sync') scheduleSyncUIRefresh(true, false); });
+    window.runtime.EventsOn('clip:deleted', (d) => { if (d && d.source === 'sync') scheduleSyncUIRefresh(true, false); });
+    window.runtime.EventsOn('tag:changed', (d) => { if (d && d.source === 'sync') scheduleSyncUIRefresh(true, true); });
 
     // A clip arrived from a followed share — refresh both the share
     // view (bumps clips_received on the follow row, and the nav

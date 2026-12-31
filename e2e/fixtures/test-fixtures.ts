@@ -3677,10 +3677,98 @@ export class AppHelper {
 
   /**
    * Return the raw ShareStatus object from ShareService.GetShareStatus().
-   * Contains `shares` (publications) and `follows` arrays.
+   * Contains `shares` (publications), `follows`, and `syncs` arrays.
    */
   async getShareStatus(): Promise<any> {
     return await this.page.evaluate(() => (window as any).go.main.ShareService.GetShareStatus());
+  }
+
+  /**
+   * Start a two-way sync on `tagName` through the unified Share UI.
+   */
+  async startSync(tagName: string): Promise<{ inviteString: string; syncID: number; tagID: number }> {
+    await this.openDrawer();
+    await this.page.click('#view-tab-share');
+    await this.page.waitForFunction(
+      () => !(document.getElementById('share-view')?.classList.contains('hidden') ?? true),
+      { timeout: 5000 },
+    );
+    await this.page.click('#add-sync-btn');
+    await this.page.waitForFunction(
+      (tn) => {
+        const sel = document.getElementById('create-share-tag-select') as HTMLSelectElement | null;
+        if (!sel) return false;
+        return Array.from(sel.options).some((o) => o.textContent === tn);
+      },
+      tagName,
+      { timeout: 10000 },
+    );
+    await this.page.selectOption('#create-share-tag-select', { label: tagName });
+    // Ensure two-way sync mode is selected.
+    await this.page.check('#create-share-mode-sync');
+    await this.page.click('#create-share-confirm-btn');
+    await this.page.waitForFunction(
+      () => !(document.getElementById('create-share-result-section')?.classList.contains('hidden') ?? true),
+      { timeout: 15000 },
+    );
+    const inviteString = (await this.page.textContent('#create-share-string-box') || '').trim();
+    await this.page.click('.create-share-close');
+    const status = await this.getShareStatus();
+    const row = (status.syncs || []).find((s: any) => s.local_tag_name === tagName);
+    return { inviteString, syncID: row?.id || 0, tagID: row?.local_tag_id || 0 };
+  }
+
+  /**
+   * Join a two-way sync invite link through the unified Follow / Join Sync modal.
+   */
+  async joinSync(inviteString: string, localTagName: string): Promise<void> {
+    await this.openDrawer();
+    await this.page.click('#view-tab-share');
+    await this.page.waitForFunction(
+      () => !(document.getElementById('share-view')?.classList.contains('hidden') ?? true),
+      { timeout: 5000 },
+    );
+    await this.page.click('#add-follow-btn');
+    await this.page.waitForFunction(
+      () => !(document.getElementById('follow-share-modal')?.classList.contains('hidden') ?? true),
+      { timeout: 5000 },
+    );
+    const follow = selectors.followShare;
+    await this.page.locator(follow.link).fill(inviteString);
+    const retry = this.page.locator(follow.unreachable, { hasText: "Can't reach that peer" })
+      .locator(follow.retryButton);
+    const tagInput = this.page.locator(follow.localTag);
+    await expect.poll(async () => {
+      if (await retry.isVisible()) await retry.click();
+      return tagInput.isVisible();
+    }, { timeout: 15000, message: 'Expected sync seed peer to be reachable before joining' }).toBe(true);
+    await tagInput.fill(localTagName);
+    await tagInput.blur();
+    await this.page.waitForFunction(
+      () => {
+        const d = document.querySelector('#follow-share-tag-section [role="listbox"]');
+        return !d || (d as HTMLElement).classList.contains('hidden');
+      },
+      { timeout: 2000 },
+    );
+    await this.page.click('#follow-share-confirm-btn');
+    await this.page.waitForFunction(
+      () => {
+        const modal = document.getElementById('follow-share-modal');
+        if (!modal) return true;
+        if (modal.classList.contains('hidden')) return true;
+        const err = document.getElementById('follow-share-error');
+        if (err && !err.classList.contains('hidden') && err.textContent) {
+          throw new Error('JoinSync failed: ' + err.textContent);
+        }
+        return false;
+      },
+      { timeout: 20000 },
+    );
+  }
+
+  async stopSync(syncID: number): Promise<void> {
+    await this.page.evaluate((id) => (window as any).go.main.ShareService.StopSync(id), syncID);
   }
 
   // ==================== Restart (persistence tests) ====================

@@ -26,6 +26,18 @@ export function GetShareStatus() {
   return window['go']['main']['ShareService']['GetShareStatus']();
 }
 
+export function GetSyncLogs(arg1) {
+  return window['go']['main']['ShareService']['GetSyncLogs'](arg1);
+}
+
+export function JoinSync(arg1, arg2) {
+  return window['go']['main']['ShareService']['JoinSync'](arg1, arg2);
+}
+
+export function JoinSyncWithoutDial(arg1, arg2) {
+  return window['go']['main']['ShareService']['JoinSyncWithoutDial'](arg1, arg2);
+}
+
 export function PauseFollow(arg1) {
   return window['go']['main']['ShareService']['PauseFollow'](arg1);
 }
@@ -34,8 +46,16 @@ export function PauseShare(arg1) {
   return window['go']['main']['ShareService']['PauseShare'](arg1);
 }
 
+export function PauseSync(arg1) {
+  return window['go']['main']['ShareService']['PauseSync'](arg1);
+}
+
 export function ReconnectFollow(arg1) {
   return window['go']['main']['ShareService']['ReconnectFollow'](arg1);
+}
+
+export function ReconnectSync(arg1) {
+  return window['go']['main']['ShareService']['ReconnectSync'](arg1);
 }
 
 export function ResumeFollow(arg1) {
@@ -46,16 +66,32 @@ export function ResumeShare(arg1) {
   return window['go']['main']['ShareService']['ResumeShare'](arg1);
 }
 
+export function ResumeSync(arg1) {
+  return window['go']['main']['ShareService']['ResumeSync'](arg1);
+}
+
 export function StartShare(arg1) {
   return window['go']['main']['ShareService']['StartShare'](arg1);
+}
+
+export function StartSync(arg1) {
+  return window['go']['main']['ShareService']['StartSync'](arg1);
 }
 
 export function StopShare(arg1) {
   return window['go']['main']['ShareService']['StopShare'](arg1);
 }
 
+export function StopSync(arg1) {
+  return window['go']['main']['ShareService']['StopSync'](arg1);
+}
+
 export function TestFollowConnection(arg1) {
   return window['go']['main']['ShareService']['TestFollowConnection'](arg1);
+}
+
+export function TestSyncConnection(arg1) {
+  return window['go']['main']['ShareService']['TestSyncConnection'](arg1);
 }
 
 export function Unfollow(arg1) {
