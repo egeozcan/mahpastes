@@ -684,6 +684,7 @@ const ShortcutManager = (() => {
         { selector: '#follow-share-modal', close: () => window.ShareView?.closeFollow() },
         { selector: '#edit-follow-modal', close: () => window.ShareView?.closeEditFollow() },
         { selector: '#share-logs-modal', close: () => window.ShareView?.closeLogs() },
+        { selector: '#share-qr-modal', close: () => window.ShareView?.closeQR() },
         { selector: '#shortcuts-cheatsheet', close: () => closeCheatSheet() },
         { selector: '#import-wizard-modal', close: () => window.ImportWizard?.requestClose() },
         { selector: '#tag-popover', isOpen: el => !el.classList.contains('hidden'), close: call('closeTagPopover', { restoreFocus: true }) },

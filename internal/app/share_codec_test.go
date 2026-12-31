@@ -33,6 +33,38 @@ func TestEncodeDecodeRoundtrip(t *testing.T) {
 	}
 }
 
+func TestShareStringTagHintRoundtrip(t *testing.T) {
+	peerID := bytes.Repeat([]byte{0xAB}, 32)
+	key := bytes.Repeat([]byte{0xCD}, 32)
+
+	legacy, err := EncodeShareString(peerID, key)
+	if err != nil {
+		t.Fatalf("encode legacy: %v", err)
+	}
+	_, _, legacyHint, err := DecodeShareStringWithHint(legacy)
+	if err != nil {
+		t.Fatalf("decode legacy hint: %v", err)
+	}
+	if legacyHint != "" {
+		t.Fatalf("expected empty legacy hint, got %q", legacyHint)
+	}
+
+	hinted, err := EncodeShareString(peerID, key, "work/releases")
+	if err != nil {
+		t.Fatalf("encode hinted: %v", err)
+	}
+	gotPeer, gotKey, gotHint, err := DecodeShareStringWithHint(hinted)
+	if err != nil {
+		t.Fatalf("decode hinted: %v", err)
+	}
+	if !bytes.Equal(gotPeer, peerID) || !bytes.Equal(gotKey, key) {
+		t.Fatalf("peer/key mismatch")
+	}
+	if gotHint != "work/releases" {
+		t.Fatalf("expected hint %q, got %q", "work/releases", gotHint)
+	}
+}
+
 func TestDecodeRejectsMissingPrefix(t *testing.T) {
 	if _, _, err := DecodeShareString("abcdef"); err == nil {
 		t.Fatal("expected error for missing prefix")

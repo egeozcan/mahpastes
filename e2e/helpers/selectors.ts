@@ -51,6 +51,29 @@ export const selectors = {
     localTag: '#follow-share-local-tag',
   },
 
+  shareView: {
+    section: '#share-view',
+    addSyncButton: '#add-sync-btn',
+    addShareButton: '#add-share-btn',
+    syncList: '#share-syncs-list',
+    pubList: '#share-publications-list',
+    syncQRButton: '#share-syncs-list .sync-show-qr',
+    pubQRButton: '#share-publications-list .share-show-qr',
+    createModal: '#create-share-modal',
+    createTagSelect: '#create-share-tag-select',
+    createConfirmButton: '#create-share-confirm-btn',
+    createResultSection: '#create-share-result-section',
+    createStringBox: '#create-share-string-box',
+    createQRBox: '#create-share-qr-box',
+    createCopyButton: '#create-share-copy-btn',
+    createCloseButton: '.create-share-close',
+    qrModal: '#share-qr-modal',
+    qrCodeBox: '#share-qr-code-box',
+    qrStringBox: '#share-qr-string-box',
+    qrCopyButton: '#share-qr-copy-btn',
+    qrCloseButton: '.share-qr-close',
+  },
+
   // Upload
   upload: {
     fileInput: '#file-input',

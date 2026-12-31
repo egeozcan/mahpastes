@@ -1,0 +1,2 @@
+-keep class com.mahpastes.android.core.NativeBridge { *; }
+-keep class com.mahpastes.android.data.** { *; }

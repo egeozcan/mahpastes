@@ -16,13 +16,27 @@ import (
 
 // syncInvitePayload is the CBOR payload inside an mp-sync:v1: invite string.
 // Integer keys keep the string compact (~120 chars for 1 seed peer, QR-friendly).
+// Key 3 (TagHint) is optional and ignored by older clients.
 type syncInvitePayload struct {
 	SeedPeers [][]byte `cbor:"1,keyasint"`
 	Key       []byte   `cbor:"2,keyasint"`
+	TagHint   string   `cbor:"3,keyasint,omitempty"`
 }
 
-// EncodeSyncInvite builds "mp-sync:v1:<base64url(CBOR{seed_peers, key})>".
-func EncodeSyncInvite(seedPeers [][]byte, symkey []byte) (string, error) {
+func sanitizeInviteTagHint(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) > 50 {
+		trimmed = strings.TrimSpace(string(runes[:50]))
+	}
+	return trimmed
+}
+
+// EncodeSyncInvite builds "mp-sync:v1:<base64url(CBOR{seed_peers, key, tag_hint?})>".
+func EncodeSyncInvite(seedPeers [][]byte, symkey []byte, tagHint ...string) (string, error) {
 	if len(symkey) != 32 {
 		return "", fmt.Errorf("symkey must be 32 bytes (got %d)", len(symkey))
 	}
@@ -45,9 +59,14 @@ func EncodeSyncInvite(seedPeers [][]byte, symkey []byte) (string, error) {
 			dedup = append(dedup, append([]byte(nil), sp...))
 		}
 	}
+	hint := ""
+	if len(tagHint) > 0 {
+		hint = sanitizeInviteTagHint(tagHint[0])
+	}
 	body, err := cbor.Marshal(syncInvitePayload{
 		SeedPeers: dedup,
 		Key:       symkey,
+		TagHint:   hint,
 	})
 	if err != nil {
 		return "", fmt.Errorf("cbor marshal sync invite: %w", err)
@@ -58,35 +77,42 @@ func EncodeSyncInvite(seedPeers [][]byte, symkey []byte) (string, error) {
 // DecodeSyncInvite parses an mp-sync:v1: string and returns deduplicated
 // 32-byte raw Ed25519 seed public keys plus the 32-byte symkey.
 func DecodeSyncInvite(s string) (seedPeers [][]byte, symkey []byte, err error) {
+	seedPeers, symkey, _, err = DecodeSyncInviteWithHint(s)
+	return seedPeers, symkey, err
+}
+
+// DecodeSyncInviteWithHint parses an mp-sync:v1: string and returns seed peers,
+// symkey, and the optional sender tag hint (empty when absent).
+func DecodeSyncInviteWithHint(s string) (seedPeers [][]byte, symkey []byte, tagHint string, err error) {
 	s = strings.TrimSpace(s)
 	if len(s) > MaxSyncInviteBytes {
-		return nil, nil, errors.New("invalid sync invite: string too long")
+		return nil, nil, "", errors.New("invalid sync invite: string too long")
 	}
 	if !strings.HasPrefix(s, SyncStringPrefix) {
-		return nil, nil, errors.New("invalid sync invite: missing prefix")
+		return nil, nil, "", errors.New("invalid sync invite: missing prefix")
 	}
 	rest := strings.TrimPrefix(s, SyncStringPrefix)
 	if rest == "" {
-		return nil, nil, errors.New("invalid sync invite: empty payload")
+		return nil, nil, "", errors.New("invalid sync invite: empty payload")
 	}
 	body, err := base64.RawURLEncoding.DecodeString(rest)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid sync invite: base64: %w", err)
+		return nil, nil, "", fmt.Errorf("invalid sync invite: base64: %w", err)
 	}
 	var p syncInvitePayload
 	if err := cbor.Unmarshal(body, &p); err != nil {
-		return nil, nil, fmt.Errorf("invalid sync invite: cbor: %w", err)
+		return nil, nil, "", fmt.Errorf("invalid sync invite: cbor: %w", err)
 	}
 	if len(p.Key) != 32 {
-		return nil, nil, errors.New("invalid sync invite: wrong key size")
+		return nil, nil, "", errors.New("invalid sync invite: wrong key size")
 	}
 	if len(p.SeedPeers) == 0 || len(p.SeedPeers) > MaxSyncInviteSeedPeers {
-		return nil, nil, fmt.Errorf("invalid sync invite: expected 1..%d seed peers", MaxSyncInviteSeedPeers)
+		return nil, nil, "", fmt.Errorf("invalid sync invite: expected 1..%d seed peers", MaxSyncInviteSeedPeers)
 	}
 	dedup := make([][]byte, 0, len(p.SeedPeers))
 	for _, sp := range p.SeedPeers {
 		if len(sp) != 32 {
-			return nil, nil, errors.New("invalid sync invite: wrong seed peer size")
+			return nil, nil, "", errors.New("invalid sync invite: wrong seed peer size")
 		}
 		dup := false
 		for _, prev := range dedup {
@@ -99,7 +125,7 @@ func DecodeSyncInvite(s string) (seedPeers [][]byte, symkey []byte, err error) {
 			dedup = append(dedup, append([]byte(nil), sp...))
 		}
 	}
-	return dedup, append([]byte(nil), p.Key...), nil
+	return dedup, append([]byte(nil), p.Key...), sanitizeInviteTagHint(p.TagHint), nil
 }
 
 func deriveSyncHash(domain string, symkey []byte) [32]byte {

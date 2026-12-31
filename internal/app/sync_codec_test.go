@@ -51,6 +51,58 @@ func TestSyncInviteEncodeDecodeRoundtrip(t *testing.T) {
 	}
 }
 
+func TestSyncInviteTagHintRoundtripAndBackwardCompat(t *testing.T) {
+	peerA := bytes.Repeat([]byte{0x11}, 32)
+	key := bytes.Repeat([]byte{0x22}, 32)
+
+	// Without hint: TagHint is empty on decode.
+	legacy, err := EncodeSyncInvite([][]byte{peerA}, key)
+	if err != nil {
+		t.Fatalf("EncodeSyncInvite legacy: %v", err)
+	}
+	_, _, gotLegacyHint, err := DecodeSyncInviteWithHint(legacy)
+	if err != nil {
+		t.Fatalf("DecodeSyncInviteWithHint legacy: %v", err)
+	}
+	if gotLegacyHint != "" {
+		t.Fatalf("expected empty legacy hint, got %q", gotLegacyHint)
+	}
+
+	// With hint: preserves tag name and remains decodable by DecodeSyncInvite.
+	withHint, err := EncodeSyncInvite([][]byte{peerA}, key, "glasnost")
+	if err != nil {
+		t.Fatalf("EncodeSyncInvite with hint: %v", err)
+	}
+	gotPeers, gotKey, err := DecodeSyncInvite(withHint)
+	if err != nil {
+		t.Fatalf("DecodeSyncInvite on hinted invite: %v", err)
+	}
+	if len(gotPeers) != 1 || !bytes.Equal(gotPeers[0], peerA) || !bytes.Equal(gotKey, key) {
+		t.Fatalf("peer/key mismatch on hinted invite")
+	}
+	_, _, gotHint, err := DecodeSyncInviteWithHint(withHint)
+	if err != nil {
+		t.Fatalf("DecodeSyncInviteWithHint: %v", err)
+	}
+	if gotHint != "glasnost" {
+		t.Fatalf("expected tag hint %q, got %q", "glasnost", gotHint)
+	}
+
+	// Oversized or whitespace-padded hint is trimmed/clamped cleanly.
+	longHint := "  " + strings.Repeat("a", 80) + "  "
+	clamped, err := EncodeSyncInvite([][]byte{peerA}, key, longHint)
+	if err != nil {
+		t.Fatalf("EncodeSyncInvite long hint: %v", err)
+	}
+	_, _, gotClamped, err := DecodeSyncInviteWithHint(clamped)
+	if err != nil {
+		t.Fatalf("DecodeSyncInviteWithHint clamped: %v", err)
+	}
+	if len(gotClamped) != 50 {
+		t.Fatalf("expected clamped hint length 50, got %d (%q)", len(gotClamped), gotClamped)
+	}
+}
+
 func TestSyncInviteRejectsInvalid(t *testing.T) {
 	p32 := make([]byte, 32)
 	k32 := make([]byte, 32)

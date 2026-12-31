@@ -30,7 +30,7 @@ import (
 // four candidates, 30s between candidate polls), and a test shortens them so a
 // reservation lands in milliseconds.
 func shareHostOptions(priv crypto.PrivKey, relays autorelay.PeerSource, arOpts ...autorelay.Option) []libp2p.Option {
-	return []libp2p.Option{
+	opts := []libp2p.Option{
 		libp2p.Identity(priv),
 		// Neutral AgentVersion to avoid install-specific fingerprinting (spec §5.4).
 		libp2p.UserAgent("mahpastes"),
@@ -42,6 +42,7 @@ func shareHostOptions(priv crypto.PrivKey, relays autorelay.PeerSource, arOpts .
 			"/ip4/0.0.0.0/udp/0/quic-v1",
 		),
 	}
+	return append(opts, platformHostOptions()...)
 }
 
 // relayCandidateSource feeds AutoRelay the peers it may reserve a circuit-v2

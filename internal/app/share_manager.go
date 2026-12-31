@@ -221,7 +221,7 @@ func NewShareManager(parent context.Context, db *sql.DB, dataDir string) (*Share
 	// mDNS discovery: automatically find and connect to other mahpastes instances
 	// on the same host or LAN without needing a populated DHT routing table.
 	// This is the primary discovery mechanism for same-host e2e tests.
-	mdnsSvc := mdns.NewMdnsService(h, mdnsServiceTag, &mdnsNotifee{
+	mdnsSvc := newPlatformMDNS(h, mdnsServiceTag, &mdnsNotifee{
 		host:       h,
 		ctx:        ctx,
 		onPeerConn: syncMgr.NotifyPeerConnected,
@@ -245,6 +245,64 @@ func (m *ShareManager) Host() host.Host { return m.host }
 
 // Sync exposes the sibling two-way SyncManager sharing this libp2p host.
 func (m *ShareManager) Sync() *SyncManager { return m.syncMgr }
+
+// PeerID returns the libp2p peer ID string of this node.
+func (m *ShareManager) PeerID() string {
+	if m == nil || m.host == nil {
+		return ""
+	}
+	return m.host.ID().String()
+}
+
+// RefreshMDNS tears down any existing mDNS service and restarts it against the
+// current network interfaces. Used on Android after Wi-Fi/cellular transitions
+// or when the device initially started without an active multicast interface.
+func (m *ShareManager) RefreshMDNS() {
+	if m == nil || m.host == nil {
+		return
+	}
+	m.loopMu.Lock()
+	if m.stopping {
+		m.loopMu.Unlock()
+		return
+	}
+	m.loopMu.Unlock()
+
+	m.mu.Lock()
+	old := m.mdnsSvc
+	m.mdnsSvc = nil
+	m.mu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
+
+	var onPeerConn func(peer.ID)
+	if m.syncMgr != nil {
+		onPeerConn = m.syncMgr.NotifyPeerConnected
+	}
+	svc := newPlatformMDNS(m.host, mdnsServiceTag, &mdnsNotifee{
+		host:       m.host,
+		ctx:        m.ctx,
+		onPeerConn: onPeerConn,
+	})
+	if err := svc.Start(); err != nil {
+		log.Printf("share: mdns refresh (non-fatal): %v", err)
+		return
+	}
+
+	m.loopMu.Lock()
+	stopped := m.stopping
+	m.loopMu.Unlock()
+	if stopped {
+		_ = svc.Close()
+		return
+	}
+
+	m.mu.Lock()
+	m.mdnsSvc = svc
+	m.mu.Unlock()
+}
 
 // SetEventFn installs the frontend event emitter (called from App.startup).
 func (m *ShareManager) SetEventFn(fn func(string, ...any)) {
@@ -297,9 +355,8 @@ func (m *ShareManager) Stop() {
 		p.closeAllFollowersLocked()
 		p.fmu.Unlock()
 	}
-	if m.mdnsSvc != nil {
-		_ = m.mdnsSvc.Close()
-	}
+	oldMDNS := m.mdnsSvc
+	m.mdnsSvc = nil
 	if m.dht != nil {
 		_ = m.dht.Close()
 	}
@@ -307,6 +364,9 @@ func (m *ShareManager) Stop() {
 		_ = m.host.Close()
 	}
 	m.mu.Unlock()
+	if oldMDNS != nil {
+		_ = oldMDNS.Close()
+	}
 	m.cancel()
 
 	// Wait outside m.mu: the loops never take m.mu on their exit paths today,
@@ -1376,7 +1436,7 @@ func (m *ShareManager) StartShare(tagID int64) (ShareInfo, error) {
 	if err != nil {
 		return info, fmt.Errorf("pubkey: %w", err)
 	}
-	s, err := EncodeShareString(pubKeyBytes, symkey)
+	s, err := EncodeShareString(pubKeyBytes, symkey, tagName)
 	if err != nil {
 		return info, fmt.Errorf("encode: %w", err)
 	}
@@ -2842,7 +2902,7 @@ func (m *ShareManager) GetShareStatus() (shares []ShareInfo, follows []FollowInf
 		view := p.reportedView()
 
 		// Reconstruct share string from stored key + our pubkey.
-		shareStr, _ := EncodeShareString(pubKeyBytes, p.symkey)
+		shareStr, _ := EncodeShareString(pubKeyBytes, p.symkey, tagName)
 
 		shares = append(shares, ShareInfo{
 			ID: p.id, TagID: p.tagID, TagName: tagName,

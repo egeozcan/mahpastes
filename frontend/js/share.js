@@ -7,6 +7,8 @@
   const shareIndicator = document.getElementById('share-indicator');
 
   const createModal = document.getElementById('create-share-modal');
+  const createTitle = document.getElementById('create-share-title');
+  const createForm = document.getElementById('create-share-form');
   const pickerSec = document.getElementById('create-share-picker-section');
   const resultSec = document.getElementById('create-share-result-section');
   const tagSelect = document.getElementById('create-share-tag-select');
@@ -20,6 +22,7 @@
   const confirmBtn = document.getElementById('create-share-confirm-btn');
   const copyBtn = document.getElementById('create-share-copy-btn');
   const qrToggleBtn = document.getElementById('create-share-qr-toggle-btn');
+  const liveStatus = document.getElementById('share-live-status');
 
   const followModal = document.getElementById('follow-share-modal');
   const followString = document.getElementById('follow-share-string');
@@ -42,6 +45,27 @@
 
   const createShareFocus = createModalFocus(createModal);
   const followModalFocus = createModalFocus(followModal);
+  let createShareOpGen = 0;
+  let createCopyDefaultLabel = 'Copy link';
+
+  function announceLive(msg) {
+    if (!liveStatus) return;
+    liveStatus.textContent = '';
+    requestAnimationFrame(() => { liveStatus.textContent = msg; });
+  }
+
+  function setWarningContent(el, message) {
+    if (!el) return;
+    el.innerHTML = `<span aria-hidden="true">⚠ </span>${escapeHTML(message)}`;
+  }
+
+  function syncCreateModalModeLabels() {
+    const isSync = !!(modeSyncRadio && modeSyncRadio.checked);
+    if (createTitle) createTitle.textContent = isSync ? 'Sync a tag' : 'Share a tag';
+    if (confirmBtn) confirmBtn.textContent = isSync ? 'Start Sync' : 'Start Share';
+    createCopyDefaultLabel = isSync ? 'Copy invite' : 'Copy link';
+    if (copyBtn) copyBtn.textContent = createCopyDefaultLabel;
+  }
 
   function escapeHTML(s) {
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -67,6 +91,29 @@
   const ICON_PAUSE   = '<svg class="w-3 h-3 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
   const ICON_PLAY    = '<svg class="w-3 h-3 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l14 8-14 8z"/></svg>';
   const ICON_LOGS    = '<svg class="w-3 h-3 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v14H5z"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>';
+  const ICON_QR      = '<svg class="w-3 h-3 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3h-1M14 20h3M20 20h1"/></svg>';
+
+  function renderQRInto(el, text, cellSize = 4) {
+    if (!el || !text) return false;
+    try {
+      if (typeof window.qrcode !== 'function') throw new Error('QR library unavailable');
+      const qr = window.qrcode(0, 'M');
+      qr.addData(text);
+      qr.make();
+      // ISO 18004 requires a 4-module quiet zone; scalable omits fixed px dimensions so it fits any modal cleanly.
+      el.innerHTML = qr.createSvgTag({
+        cellSize,
+        margin: cellSize * 4,
+        scalable: true,
+        title: 'Sync or share QR code',
+      });
+      return true;
+    } catch (err) {
+      console.error('share: QR render failed', err);
+      el.innerHTML = '<p class="text-xs text-stone-500 text-center px-3">Could not render QR code. Copy the link below instead.</p>';
+      return false;
+    }
+  }
 
   function pubStatusPill(s) {
     if (s.status === 'paused') return '<span class="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5"></span>Paused';
@@ -107,6 +154,9 @@
         ? `<button class="share-toggle-pause border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-tagid="${s.tag_id}" data-paused="${paused ? '1' : '0'}" aria-label="${paused ? 'Resume share' : 'Pause share'}" title="${paused ? 'Resume share' : 'Pause share'}">${paused ? ICON_PLAY : ICON_PAUSE}${paused ? 'Resume' : 'Pause'}</button>`
         : '';
       // Server mode redacts share_string for non-admin keys; nothing to copy.
+      const qrBtn = s.share_string
+        ? `<button class="share-show-qr border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" data-name="${escapeHTML(s.tag_name)}" data-share="${escapeHTML(s.share_string)}" aria-label="Show QR code" title="Show QR code">${ICON_QR}QR</button>`
+        : '';
       const copyLinkBtn = s.share_string
         ? `<button class="share-copy-link border border-stone-200 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md" data-id="${s.id}" data-share="${escapeHTML(s.share_string)}">Copy link</button>`
         : '';
@@ -116,9 +166,10 @@
           <div class="text-sm font-medium text-stone-800 truncate">${escapeHTML(s.tag_name)}${nameSuffix}</div>
           <div class="text-[11px] text-stone-500">${statusPrefix}${s.followers} followers · ${s.clips_pushed} clips pushed · since ${relTime(s.created_at)}</div>
         </div>
-        <div class="flex gap-2 shrink-0">
+        <div class="flex gap-2 shrink-0 flex-wrap justify-end">
           <button class="share-logs-pub border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-pubid="${s.id}" data-name="${escapeHTML(s.tag_name)}" aria-label="View logs" title="View logs">${ICON_LOGS}Logs</button>
           ${pauseBtn}
+          ${qrBtn}
           ${copyLinkBtn}
           <button class="share-stop border border-stone-200 hover:bg-red-50 hover:border-red-300 text-stone-600 hover:text-red-600 text-[11px] font-medium py-1.5 px-3 rounded-md" data-tagid="${s.tag_id}">Stop</button>
         </div>`;
@@ -180,6 +231,9 @@
         ? ''
         : `<button class="sync-reconnect border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" aria-label="Sync now" title="Sync now">${ICON_REFRESH}Sync now</button>`;
       const pauseBtn = `<button class="sync-toggle-pause border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" data-paused="${s.paused ? '1' : '0'}" aria-label="${s.paused ? 'Resume sync' : 'Pause sync'}" title="${s.paused ? 'Resume sync' : 'Pause sync'}">${s.paused ? ICON_PLAY : ICON_PAUSE}${s.paused ? 'Resume' : 'Pause'}</button>`;
+      const qrBtn = s.invite_string
+        ? `<button class="sync-show-qr border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" data-name="${escapeHTML(s.local_tag_name)}" data-invite="${escapeHTML(s.invite_string)}" aria-label="Show QR code" title="Show QR code">${ICON_QR}QR</button>`
+        : '';
       const copyInviteBtn = s.invite_string
         ? `<button class="sync-copy-invite border border-stone-200 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md" data-id="${s.id}" data-invite="${escapeHTML(s.invite_string)}">Copy invite</button>`
         : '';
@@ -195,6 +249,7 @@
           <button class="sync-logs border border-stone-200 hover:border-stone-300 hover:bg-stone-100 text-stone-600 text-[11px] font-medium py-1.5 px-3 rounded-md inline-flex items-center gap-1" data-id="${s.id}" data-name="${escapeHTML(s.local_tag_name)}" aria-label="View logs" title="View logs">${ICON_LOGS}Logs</button>
           ${refreshBtn}
           ${pauseBtn}
+          ${qrBtn}
           ${copyInviteBtn}
           <button class="sync-stop border border-stone-200 hover:bg-red-50 hover:border-red-300 text-stone-600 hover:text-red-600 text-[11px] font-medium py-1.5 px-3 rounded-md" data-id="${s.id}">Stop</button>
         </div>`;
@@ -255,11 +310,18 @@
         modeSyncRadio.checked = (defaultMode === 'sync');
         modeShareRadio.checked = (defaultMode !== 'sync');
       }
+      syncCreateModalModeLabels();
+      createShareOpGen++;
+      confirmBtn.disabled = false;
       pickerSec.classList.remove('hidden');
       resultSec.classList.add('hidden');
+      if (stringBox) stringBox.textContent = '';
       qrBox.classList.add('hidden');
       qrBox.innerHTML = '';
-      if (qrToggleBtn) qrToggleBtn.textContent = 'Show QR';
+      if (qrToggleBtn) {
+        qrToggleBtn.textContent = 'Show QR';
+        qrToggleBtn.setAttribute('aria-expanded', 'false');
+      }
       createModal.removeAttribute('inert');
       createModal.classList.remove('hidden');
       createShareFocus.open(tagSelect);
@@ -267,6 +329,9 @@
       console.error(e);
     }
   }
+
+  if (modeShareRadio) modeShareRadio.addEventListener('change', syncCreateModalModeLabels);
+  if (modeSyncRadio) modeSyncRadio.addEventListener('change', syncCreateModalModeLabels);
 
   if (addSyncBtn) addSyncBtn.addEventListener('click', () => openShareModalForTag(null, 'sync'));
   addShareBtn.addEventListener('click', () => openShareModalForTag(null, 'share'));
@@ -278,14 +343,30 @@
   window.openShareFlowForTag = openShareFlowForTag;
 
   function closeCreateShareModal() {
+    createShareOpGen++;
+    confirmBtn.disabled = false;
     createModal.classList.add('hidden');
     createModal.setAttribute('inert', '');
+    if (stringBox) stringBox.textContent = '';
+    if (qrBox) {
+      qrBox.innerHTML = '';
+      qrBox.classList.add('hidden');
+    }
+    if (qrToggleBtn) {
+      qrToggleBtn.textContent = 'Show QR';
+      qrToggleBtn.setAttribute('aria-expanded', 'false');
+    }
     createShareFocus.close();
   }
 
   document.querySelectorAll('.create-share-close').forEach(b => b.addEventListener('click', closeCreateShareModal));
+  if (createModal) {
+    createModal.addEventListener('click', (e) => {
+      if (e.target === createModal) closeCreateShareModal();
+    });
+  }
 
-  confirmBtn.addEventListener('click', async () => {
+  async function submitCreateShare() {
     const tagID = parseInt(tagSelect.value, 10);
     if (!(tagID > 0)) {
       if (typeof showToast === 'function') showToast('Pick a tag first.', 'error');
@@ -295,39 +376,77 @@
     // A second click while StartShare/StartSync is in flight would start it twice.
     if (confirmBtn.disabled) return;
     confirmBtn.disabled = true;
+    const myGen = ++createShareOpGen;
     try {
+      const selectedTagLabel = tagSelect.options[tagSelect.selectedIndex]?.textContent || 'this tag';
       if (isSyncMode) {
         const info = await window.go.main.ShareService.StartSync(tagID);
+        await refresh();
+        if (myGen !== createShareOpGen) return;
+        const tagName = info.local_tag_name || selectedTagLabel;
         stringBox.textContent = info.invite_string;
+        createCopyDefaultLabel = 'Copy invite';
+        if (copyBtn) copyBtn.textContent = createCopyDefaultLabel;
         if (resultLabel) resultLabel.textContent = 'Sync invite link';
-        if (resultDesc) resultDesc.textContent = 'Paste this on another device to keep this tag and its subtags synced both ways (includes existing clips).';
-        if (resultWarn) resultWarn.textContent = '⚠ Treat this like a password. Anyone with this invite link can read, edit, and delete clips in this synced tag.';
+        if (resultDesc) resultDesc.textContent = `On Android, open Sync → Scan QR. Your tag name ("${tagName}") will be suggested and can be customized locally.`;
+        setWarningContent(resultWarn, 'Treat this like a password. Anyone with this invite link can read, edit, and delete clips in this synced tag.');
+        renderQRInto(qrBox, info.invite_string, 4);
+        qrBox.classList.remove('hidden');
+        if (qrToggleBtn) {
+          qrToggleBtn.textContent = 'Hide QR';
+          qrToggleBtn.setAttribute('aria-expanded', 'true');
+        }
       } else {
         const info = await window.go.main.ShareService.StartShare(tagID);
+        await refresh();
+        if (myGen !== createShareOpGen) return;
         stringBox.textContent = info.share_string;
+        createCopyDefaultLabel = 'Copy link';
+        if (copyBtn) copyBtn.textContent = createCopyDefaultLabel;
         if (resultLabel) resultLabel.textContent = 'Share link';
-        if (resultDesc) resultDesc.textContent = "Anyone with this link can follow. Forward-only — they won't see past clips.";
-        if (resultWarn) resultWarn.textContent = '⚠ Treat this like a password. It contains the decryption key.';
+        if (resultDesc) resultDesc.textContent = "On Android, open Sync → Scan QR, or paste this link on another device. Forward-only — followers won't see past clips.";
+        setWarningContent(resultWarn, 'Treat this like a password. It contains the decryption key.');
+        renderQRInto(qrBox, info.share_string, 4);
+        qrBox.classList.remove('hidden');
+        if (qrToggleBtn) {
+          qrToggleBtn.textContent = 'Hide QR';
+          qrToggleBtn.setAttribute('aria-expanded', 'true');
+        }
       }
       pickerSec.classList.add('hidden');
       resultSec.classList.remove('hidden');
-      await refresh();
+      requestAnimationFrame(() => {
+        if (myGen === createShareOpGen && copyBtn) copyBtn.focus();
+      });
     } catch (e) {
+      if (myGen !== createShareOpGen) return;
       // Surface the Go error via toast — alert() is unreliable in the
       // Wails webview on macOS and silently swallows the message.
       const msg = (e && e.message) ? e.message : String(e);
       console.error('share: create failed', e);
       if (typeof showToast === 'function') showToast(msg, 'error');
     } finally {
-      confirmBtn.disabled = false;
+      if (myGen === createShareOpGen) {
+        confirmBtn.disabled = false;
+      }
     }
-  });
+  }
+
+  if (createForm) {
+    createForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitCreateShare();
+    });
+  } else {
+    confirmBtn.addEventListener('click', submitCreateShare);
+  }
 
   copyBtn.addEventListener('click', async () => {
     const text = stringBox.textContent;
     if (await copyTextQuietly(text)) {
       copyBtn.textContent = 'Copied';
-      setTimeout(() => copyBtn.textContent = 'Copy link', 1500);
+      announceLive('Copied to clipboard');
+      setTimeout(() => { copyBtn.textContent = createCopyDefaultLabel; }, 1500);
     } else if (typeof showToast === 'function') {
       showToast('Could not copy the link.', 'error');
     }
@@ -338,25 +457,32 @@
       qrBox.classList.add('hidden');
       qrBox.innerHTML = '';
       qrToggleBtn.textContent = 'Show QR';
+      qrToggleBtn.setAttribute('aria-expanded', 'false');
       return;
     }
     const text = stringBox.textContent;
-    // typeNumber 0 + level 'L' sometimes picks a version that can't hold
-    // the share string (~110+ base64 chars). Use level 'M' + auto version
-    // and let the generator pick a fitting size.
-    const qr = window.qrcode(0, 'M');
-    qr.addData(text);
-    qr.make();
-    // scalable:true emits an SVG without width/height so the wrapping
-    // container must size it. Give the SVG explicit cellSize so it has
-    // real pixel dimensions even inside a w-fit container.
-    qrBox.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
+    renderQRInto(qrBox, text, 4);
     qrBox.classList.remove('hidden');
     qrToggleBtn.textContent = 'Hide QR';
+    qrToggleBtn.setAttribute('aria-expanded', 'true');
   });
 
   // Two-Way Sync list actions (delegation).
   if (syncList) syncList.addEventListener('click', async (e) => {
+    const qrBtn = e.target.closest('.sync-show-qr');
+    if (qrBtn) {
+      const sid = qrBtn.dataset.id || '';
+      const tagName = qrBtn.dataset.name || 'sync';
+      openShareQRModal({
+        title: `Sync invite QR · ${tagName}`,
+        subtitle: `On Android, open Sync → Scan QR. Your tag name ("${tagName}") will be suggested and can be customized locally.`,
+        value: qrBtn.dataset.invite || '',
+        warn: 'Treat this like a password. Anyone with this invite link can read, edit, and delete clips in this synced tag.',
+        copyLabel: 'Copy invite',
+        returnSelector: sid ? `#share-syncs-list .sync-show-qr[data-id="${sid}"]` : '',
+      });
+      return;
+    }
     const logsBtn = e.target.closest('.sync-logs');
     if (logsBtn) {
       openShareLogsModal({
@@ -410,6 +536,7 @@
     if (copy) {
       if (await copyTextQuietly(copy.dataset.invite)) {
         copy.textContent = 'Copied';
+        announceLive('Sync invite copied to clipboard');
         setTimeout(() => copy.textContent = 'Copy invite', 1500);
       } else if (typeof showToast === 'function') {
         showToast('Could not copy the invite link.', 'error');
@@ -423,6 +550,7 @@
         stop.dataset.arm = '1';
         const orig = stop.textContent;
         stop.textContent = 'Click again to stop';
+        announceLive('Click again within 4 seconds to stop syncing');
         const timer = setTimeout(() => {
           stop.dataset.arm = '';
           stop.textContent = orig;
@@ -474,11 +602,26 @@
       }
       return;
     }
+    const qrBtn = e.target.closest('.share-show-qr');
+    if (qrBtn) {
+      const pid = qrBtn.dataset.id || '';
+      const tagName = qrBtn.dataset.name || 'share';
+      openShareQRModal({
+        title: `Share link QR · ${tagName}`,
+        subtitle: `On Android, open Sync → Scan QR to follow this one-way broadcast ("${tagName}").`,
+        value: qrBtn.dataset.share || '',
+        warn: 'Treat this like a password. It contains the decryption key.',
+        copyLabel: 'Copy link',
+        returnSelector: pid ? `#share-publications-list .share-show-qr[data-id="${pid}"]` : '',
+      });
+      return;
+    }
     const copy = e.target.closest('.share-copy-link');
     const stop = e.target.closest('.share-stop');
     if (copy) {
       if (await copyTextQuietly(copy.dataset.share)) {
         copy.textContent = 'Copied';
+        announceLive('Share link copied to clipboard');
         setTimeout(() => copy.textContent = 'Copy link', 1500);
       } else if (typeof showToast === 'function') {
         showToast('Could not copy the link.', 'error');
@@ -687,6 +830,11 @@
   }
 
   document.querySelectorAll('.follow-share-close').forEach(b => b.addEventListener('click', closeFollowShareModal));
+  if (followModal) {
+    followModal.addEventListener('click', (e) => {
+      if (e.target === followModal) closeFollowShareModal();
+    });
+  }
 
   followString.addEventListener('input', () => {
     // Bump immediately so any in-flight dial is discarded the moment the user edits.
@@ -906,6 +1054,11 @@
   }
 
   document.querySelectorAll('.edit-follow-close').forEach(b => b.addEventListener('click', closeEditFollowModal));
+  if (editFollowModal) {
+    editFollowModal.addEventListener('click', (e) => {
+      if (e.target === editFollowModal) closeEditFollowModal();
+    });
+  }
   editFollowInput.addEventListener('input', updateEditSaveEnabled);
 
   editFollowSaveBtn.addEventListener('click', async () => {
@@ -1008,6 +1161,74 @@
     if (e.target === shareLogsModal) closeShareLogsModal();
   });
 
+  // --- Share / Sync QR modal ---
+
+  const shareQRModal = document.getElementById('share-qr-modal');
+  const shareQRTitle = document.getElementById('share-qr-title');
+  const shareQRSubtitle = document.getElementById('share-qr-subtitle');
+  const shareQRCodeBox = document.getElementById('share-qr-code-box');
+  const shareQRStringBox = document.getElementById('share-qr-string-box');
+  const shareQRWarn = document.getElementById('share-qr-warn');
+  const shareQRCopyBtn = document.getElementById('share-qr-copy-btn');
+
+  let shareQRValue = '';
+  let shareQRCopyLabel = 'Copy link';
+  let shareQRReturnSelector = '';
+  const shareQRFocus = shareQRModal ? createModalFocus(shareQRModal) : null;
+
+  function openShareQRModal({ title, subtitle, value, warn, copyLabel = 'Copy link', returnSelector = '' } = {}) {
+    if (!shareQRModal || !value) return;
+    shareQRValue = value;
+    shareQRCopyLabel = copyLabel;
+    shareQRReturnSelector = returnSelector;
+    if (shareQRTitle) shareQRTitle.textContent = title || 'QR Code';
+    if (shareQRSubtitle) shareQRSubtitle.textContent = subtitle || 'On Android, open Sync → Scan QR to connect over Wi-Fi or the internet.';
+    if (shareQRStringBox) shareQRStringBox.textContent = value;
+    if (shareQRWarn && warn) setWarningContent(shareQRWarn, warn);
+    if (shareQRCopyBtn) shareQRCopyBtn.textContent = copyLabel;
+    renderQRInto(shareQRCodeBox, value, 4);
+    shareQRModal.removeAttribute('inert');
+    shareQRModal.classList.remove('hidden');
+    if (shareQRFocus) shareQRFocus.open(shareQRCopyBtn);
+  }
+
+  function closeShareQRModal() {
+    if (!shareQRModal) return;
+    shareQRModal.classList.add('hidden');
+    shareQRModal.setAttribute('inert', '');
+    if (shareQRCodeBox) shareQRCodeBox.innerHTML = '';
+    if (shareQRStringBox) shareQRStringBox.textContent = '';
+    shareQRValue = '';
+    const selector = shareQRReturnSelector;
+    shareQRReturnSelector = '';
+    if (shareQRFocus) shareQRFocus.close();
+    if (selector) {
+      const target = document.querySelector(selector);
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+      }
+    }
+  }
+
+  if (shareQRModal) {
+    document.querySelectorAll('.share-qr-close').forEach(b => b.addEventListener('click', closeShareQRModal));
+    shareQRModal.addEventListener('click', (e) => {
+      if (e.target === shareQRModal) closeShareQRModal();
+    });
+  }
+  if (shareQRCopyBtn) {
+    shareQRCopyBtn.addEventListener('click', async () => {
+      if (!shareQRValue) return;
+      if (await copyTextQuietly(shareQRValue)) {
+        shareQRCopyBtn.textContent = 'Copied';
+        announceLive('Copied to clipboard');
+        setTimeout(() => { shareQRCopyBtn.textContent = shareQRCopyLabel; }, 1500);
+      } else if (typeof showToast === 'function') {
+        showToast('Could not copy the link.', 'error');
+      }
+    });
+  }
+
   // Re-render on backend events.
   if (window.runtime && window.runtime.EventsOn) {
     window.runtime.EventsOn('share:publication-updated', refresh);
@@ -1083,10 +1304,12 @@
   window.ShareView = {
     refresh,
     openLogs: openShareLogsModal,
+    openQR: openShareQRModal,
     closeCreate: closeCreateShareModal,
     closeFollow: closeFollowShareModal,
     closeEditFollow: closeEditFollowModal,
     closeLogs: closeShareLogsModal,
+    closeQR: closeShareQRModal,
   };
 
   // Back button behaves like other views — flip to clips.

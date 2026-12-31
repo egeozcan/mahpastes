@@ -100,6 +100,14 @@ func initDB() (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get data directory: %w", err)
 	}
+	return initDBAt(dataDir)
+}
+
+// initDBAt initializes the SQLite database inside an explicit dataDir.
+func initDBAt(dataDir string) (*sql.DB, error) {
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create data directory: %w", err)
+	}
 
 	dbPath := filepath.Join(dataDir, "clips.db")
 	log.Printf("Using database at: %s", dbPath)
@@ -622,6 +630,11 @@ func goTimeStringToUTC(s string) (string, bool) {
 // InitDB initializes the SQLite database.
 func InitDB() (*sql.DB, error) {
 	return initDB()
+}
+
+// InitDBAt initializes the SQLite database inside the given directory.
+func InitDBAt(dataDir string) (*sql.DB, error) {
+	return initDBAt(dataDir)
 }
 
 // backfillContentHashes computes SHA-256 hashes for any clips missing a content_hash.

@@ -59,7 +59,7 @@ endif
 LDFLAGS := -X go-clipboard/internal/buildinfo.Version=$(VERSION) -X go-clipboard/internal/buildinfo.Commit=$(COMMIT)
 export MAHPASTES_LDFLAGS := $(LDFLAGS)
 
-.PHONY: dev build clean install install-bundle install-ready-bundle stop-installed-app stop-file-provider-extension uninstall bindings mp mp-install mp-uninstall mp-docs mp-cross mahpastesd mahpastesd-cross mahpastesd-install test screenshots
+.PHONY: dev build clean install install-bundle install-ready-bundle stop-installed-app stop-file-provider-extension uninstall bindings mp mp-install mp-uninstall mp-docs mp-cross mahpastesd mahpastesd-cross mahpastesd-install android-core android-apk android-test test screenshots
 
 ## Development
 
@@ -315,6 +315,17 @@ mahpastesd-install:
 	@echo "mahpastesd-install installs a systemd user unit and is Linux-only."
 	@exit 1
 endif
+
+## Android
+
+android-core: ## Build embedded Go JNI libraries (libmahpastes.so) for Android
+	bash scripts/android/build-go-core.sh
+
+android-apk: android-core ## Build Android debug APK (requires JDK 17/21 and Android SDK)
+	cd android && ./gradlew assembleDebug
+
+android-test: ## Run Android JVM unit tests
+	cd android && ./gradlew testDebugUnitTest
 
 ## Testing
 

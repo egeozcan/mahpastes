@@ -155,6 +155,13 @@ func NewAPIManager(app *App, dataDir ...string) *APIManager {
 }
 
 func (am *APIManager) MountWebUI(assets fs.FS, sse SSEHandler) {
+	am.MountSSE(sse)
+	am.mux.Handle("/", newSPAHandler(assets, am))
+}
+
+// MountSSE registers only the authenticated Server-Sent Events stream without
+// mounting the desktop SPA assets. Used by embedded mobile hosts.
+func (am *APIManager) MountSSE(sse SSEHandler) {
 	am.sse = sse
 	// The event stream is broadcast to every subscriber with no per-frame
 	// filtering, so it must only be reachable by keys whose REST visibility is
@@ -164,7 +171,6 @@ func (am *APIManager) MountWebUI(assets fs.FS, sse SSEHandler) {
 	// requireUnscopedSSE also attaches per-connection auth metadata used by the
 	// broker to cap connections and to keep re-validating the key/session.
 	am.mux.Handle("GET /api/v1/events", am.authMiddleware(am.requireUnscopedSSE(sse)))
-	am.mux.Handle("/", newSPAHandler(assets, am))
 }
 
 // requireUnscopedSSE rejects tag-scoped keys from the broadcast event stream and
@@ -1110,6 +1116,7 @@ type apiClipResponse struct {
 	Size        int64  `json:"size"`
 	IsArchived  bool   `json:"is_archived"`
 	CreatedAt   string `json:"created_at"`
+	Preview     string `json:"preview,omitempty"`
 	Tags        []Tag  `json:"tags"`
 	// ContentHash names the bytes' revision; the web UI puts it in thumbnail
 	// URLs (GET /api/v1/clips/{id}/thumb?h=). Set by the paged listing.
@@ -1410,6 +1417,7 @@ func (am *APIManager) handleListClipsViaApp(w http.ResponseWriter, r *http.Reque
 				Size:        p.Size,
 				IsArchived:  p.IsArchived,
 				CreatedAt:   p.CreatedAt.Format(time.RFC3339),
+				Preview:     p.Preview,
 				Tags:        p.Tags,
 				ContentHash: p.ContentHash,
 				ExpiresAt:   p.ExpiresAt,
@@ -1479,6 +1487,7 @@ func (am *APIManager) handleListClipsViaApp(w http.ResponseWriter, r *http.Reque
 			Size:        p.Size,
 			IsArchived:  p.IsArchived,
 			CreatedAt:   p.CreatedAt.Format(time.RFC3339),
+			Preview:     p.Preview,
 			Tags:        p.Tags,
 			ContentHash: p.ContentHash,
 			ExpiresAt:   p.ExpiresAt,
@@ -1719,6 +1728,7 @@ type apiClipTextResponse struct {
 	// ClipData field-for-field.
 	DataEncoding string `json:"data_encoding"`
 	Size         int    `json:"size"`
+	ContentHash  string `json:"content_hash,omitempty"`
 	// TooLarge mirrors desktop GetClipText: a text clip over the editor's
 	// 16 MiB cap comes back without its bytes, so the browser can decline to
 	// open it without downloading it first.
@@ -1818,6 +1828,7 @@ func (am *APIManager) handleGetClipText(w http.ResponseWriter, r *http.Request) 
 		ValidUTF8:    utf8.Valid(data),
 		DataEncoding: "base64",
 		Size:         len(data),
+		ContentHash:  computeContentHash(data),
 	})
 }
 
@@ -1983,9 +1994,13 @@ func (am *APIManager) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := io.ReadAll(io.LimitReader(part, maxClipUploadBytes))
+	data, err := io.ReadAll(io.LimitReader(part, maxClipUploadBytes+1))
 	if err != nil {
 		am.jsonError(w, http.StatusBadRequest, "failed to read file data")
+		return
+	}
+	if int64(len(data)) > maxClipUploadBytes {
+		am.jsonError(w, http.StatusRequestEntityTooLarge, "clip exceeds 100MB limit")
 		return
 	}
 
@@ -4479,9 +4494,10 @@ func (am *APIManager) handleUpdateClipData(w http.ResponseWriter, r *http.Reques
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 150*1024*1024)
 	var body struct {
-		ContentType string `json:"content_type"`
-		Data        string `json:"data"`
-		Filename    string `json:"filename"`
+		ContentType         string `json:"content_type"`
+		Data                string `json:"data"`
+		Filename            string `json:"filename"`
+		ExpectedContentHash string `json:"expected_content_hash"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		am.jsonError(w, http.StatusBadRequest, "invalid JSON body")
@@ -4496,7 +4512,11 @@ func (am *APIManager) handleUpdateClipData(w http.ResponseWriter, r *http.Reques
 		am.jsonError(w, http.StatusRequestEntityTooLarge, "clip exceeds 100MB limit")
 		return
 	}
-	if err := am.app.UpdateClipData(id, body.ContentType, body.Data, body.Filename); err != nil {
+	if err := am.app.UpdateClipDataIfHashMatches(id, body.ContentType, body.Data, body.Filename, body.ExpectedContentHash); err != nil {
+		if errors.Is(err, ErrClipConflict) {
+			am.jsonError(w, http.StatusConflict, err.Error())
+			return
+		}
 		am.jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}

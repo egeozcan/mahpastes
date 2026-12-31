@@ -33,7 +33,6 @@ import (
 	"go-clipboard/internal/cliptype"
 	"go-clipboard/plugin"
 
-	"golang.design/x/clipboard"
 	_ "golang.org/x/image/webp"
 )
 
@@ -521,7 +520,7 @@ func (a *App) Bootstrap(ctx context.Context, opts BootstrapOptions) error {
 	a.searchIndex.start(ctx)
 
 	if opts.InitClipboard {
-		if err := clipboard.Init(); err != nil {
+		if err := initPlatformClipboard(); err != nil {
 			log.Printf("Warning: Failed to initialize clipboard: %v", err)
 		}
 	}
@@ -2323,20 +2322,49 @@ func (e *UploadFilesError) Error() string {
 	return fmt.Sprintf("%d of %d files could not be stored: %s", len(e.Failed), e.Total, strings.Join(parts, ", "))
 }
 
+var ErrClipConflict = errors.New("clip was modified by another peer")
+
 // UpdateClipData replaces the content of an existing clip in place,
 // recalculating the content hash.
 func (a *App) UpdateClipData(id int64, contentType string, base64Data string, filename string) error {
+	return a.UpdateClipDataIfHashMatches(id, contentType, base64Data, filename, "")
+}
+
+// UpdateClipDataIfHashMatches replaces the content of an existing clip in place,
+// optionally enforcing optimistic concurrency via expectedContentHash.
+// When expectedContentHash is non-empty and filename is empty, the clip's
+// existing filename is preserved atomically so a text-only edit never clobbers
+// a concurrent rename.
+func (a *App) UpdateClipDataIfHashMatches(id int64, contentType string, base64Data string, filename string, expectedContentHash string) error {
 	data, err := base64.StdEncoding.DecodeString(base64Data)
 	if err != nil {
 		return fmt.Errorf("failed to decode base64 data: %w", err)
 	}
 
-	contentType = cliptype.PromoteMarkdown(filename, contentType)
 	contentHash := computeContentHash(data)
-	result, err := a.db.Exec(
-		"UPDATE clips SET data = ?, content_type = ?, filename = ?, content_hash = ? WHERE id = ?",
-		data, contentType, filename, contentHash, id,
-	)
+	var result sql.Result
+	if expectedContentHash != "" && filename == "" {
+		var currentFilename sql.NullString
+		if err := a.db.QueryRow("SELECT filename FROM clips WHERE id = ?", id).Scan(&currentFilename); err == nil {
+			contentType = cliptype.PromoteMarkdown(currentFilename.String, contentType)
+		}
+		result, err = a.db.Exec(
+			"UPDATE clips SET data = ?, content_type = ?, content_hash = ? WHERE id = ? AND COALESCE(content_hash, '') = ?",
+			data, contentType, contentHash, id, expectedContentHash,
+		)
+	} else if expectedContentHash != "" {
+		contentType = cliptype.PromoteMarkdown(filename, contentType)
+		result, err = a.db.Exec(
+			"UPDATE clips SET data = ?, content_type = ?, filename = ?, content_hash = ? WHERE id = ? AND COALESCE(content_hash, '') = ?",
+			data, contentType, filename, contentHash, id, expectedContentHash,
+		)
+	} else {
+		contentType = cliptype.PromoteMarkdown(filename, contentType)
+		result, err = a.db.Exec(
+			"UPDATE clips SET data = ?, content_type = ?, filename = ?, content_hash = ? WHERE id = ?",
+			data, contentType, filename, contentHash, id,
+		)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to update clip: %w", err)
 	}
@@ -2350,6 +2378,12 @@ func (a *App) UpdateClipData(id int64, contentType string, base64Data string, fi
 		return fmt.Errorf("failed to confirm clip update: %w", err)
 	}
 	if rows == 0 {
+		if expectedContentHash != "" {
+			var exists int
+			if err := a.db.QueryRow("SELECT 1 FROM clips WHERE id = ?", id).Scan(&exists); err == nil {
+				return ErrClipConflict
+			}
+		}
 		return fmt.Errorf("clip not found")
 	}
 

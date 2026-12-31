@@ -267,11 +267,11 @@ func (sm *SyncManager) ResumeAll() error {
 		return fmt.Errorf("query syncs: %w", err)
 	}
 	type rowData struct {
-		id, tagID   int64
-		sym, sid    []byte
-		wall        uint64
-		ctr         uint16
-		paused      bool
+		id, tagID int64
+		sym, sid  []byte
+		wall      uint64
+		ctr       uint16
+		paused    bool
 	}
 	var list []rowData
 	for rows.Next() {
@@ -887,7 +887,7 @@ func (sm *SyncManager) getSyncInfoByID(syncRowID int64) (SyncInfo, bool) {
 		status = "synced"
 	}
 
-	invite, _ := EncodeSyncInvite([][]byte{sm.nodeID[:]}, g.symkey)
+	invite, _ := EncodeSyncInvite([][]byte{sm.nodeID[:]}, g.symkey, row.LocalTagName)
 	return SyncInfo{
 		ID:           row.ID,
 		LocalTagID:   row.LocalTagID,
