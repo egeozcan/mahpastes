@@ -422,3 +422,55 @@ func TestEngineLazyNetworkStartupAndSQLiteTempDir(t *testing.T) {
 		t.Fatalf("expected libp2p network to start lazily once a sync is created")
 	}
 }
+
+func TestEngineFirstInviteCheckSucceedsAfterLazyStart(t *testing.T) {
+	t.Setenv("MAHPASTES_SHARE_DISABLE_WAN_BOOTSTRAP", "1")
+
+	desktop := NewEngine()
+	dRes, err := desktop.Start(t.TempDir())
+	if err != nil {
+		t.Fatalf("start desktop: %v", err)
+	}
+	defer func() { _ = desktop.Stop() }()
+
+	android := NewEngine()
+	aRes, err := android.Start(t.TempDir())
+	if err != nil {
+		t.Fatalf("start android: %v", err)
+	}
+	defer func() { _ = android.Stop() }()
+
+	// Desktop creates a tag and starts two-way sync (starts desktop's mDNS).
+	resp, data := apiReq(t, dRes, http.MethodPost, "/api/v1/tags", bytes.NewBufferString(`{"name":"first-try"}`), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("desktop create tag: %d %s", resp.StatusCode, string(data))
+	}
+	var tag struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(data, &tag)
+
+	resp, data = apiReq(t, dRes, http.MethodPost, "/api/v1/sync/start", bytes.NewBufferString(fmt.Sprintf(`{"tag_id":%d}`, tag.ID)), "application/json")
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("desktop start sync: %d %s", resp.StatusCode, string(data))
+	}
+	var started struct {
+		InviteString string `json:"invite_string"`
+	}
+	_ = json.Unmarshal(data, &started)
+	if started.InviteString == "" {
+		t.Fatalf("expected invite_string, got %s", string(data))
+	}
+
+	// Android is fresh: network has NOT started yet and peerstore has no desktop addrs.
+	if android.app.ShareManager().NetworkStarted() {
+		t.Fatalf("expected android network to still be idle before first invite check")
+	}
+
+	// First test-join call must wait for lazy mDNS/DHT warmup and succeed on the very first attempt.
+	body, _ := json.Marshal(map[string]string{"invite_string": started.InviteString})
+	resp, data = apiReq(t, aRes, http.MethodPost, "/api/v1/sync/test-join", bytes.NewReader(body), "application/json")
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		t.Fatalf("first test-join failed (status=%d body=%s)", resp.StatusCode, string(data))
+	}
+}

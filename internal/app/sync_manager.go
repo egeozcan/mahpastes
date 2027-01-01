@@ -599,15 +599,10 @@ func (sm *SyncManager) TestSyncConnection(inviteString string) error {
 	sm.parent.EnsureNetworkStarted()
 	dctx, cancel := context.WithTimeout(sm.parent.ctx, 5*time.Second)
 	defer cancel()
-	var lastErr error
-	for _, pid := range seedPeers {
-		if err := sm.parent.dialByPeerID(dctx, pid); err == nil {
-			return nil
-		} else {
-			lastErr = err
-		}
+	if err := sm.parent.dialAnyPeer(dctx, seedPeers); err != nil {
+		return fmt.Errorf("initial dial: %w", err)
 	}
-	return fmt.Errorf("initial dial: %w", lastErr)
+	return nil
 }
 
 // JoinSync validates the invite string, dials a seed peer, commits the sync
@@ -621,18 +616,8 @@ func (sm *SyncManager) JoinSync(inviteString, localTagName string) (SyncInfo, er
 	sm.parent.EnsureNetworkStarted()
 	dctx, cancel := context.WithTimeout(sm.parent.ctx, 10*time.Second)
 	defer cancel()
-	var dialed bool
-	var lastErr error
-	for _, pid := range seedPeers {
-		if err := sm.parent.dialByPeerID(dctx, pid); err == nil {
-			dialed = true
-			break
-		} else {
-			lastErr = err
-		}
-	}
-	if !dialed {
-		return SyncInfo{}, fmt.Errorf("initial dial: %w", lastErr)
+	if err := sm.parent.dialAnyPeer(dctx, seedPeers); err != nil {
+		return SyncInfo{}, fmt.Errorf("initial dial: %w", err)
 	}
 	return sm.joinSyncCommit(seedPeers, symkey, syncID, localTagName)
 }

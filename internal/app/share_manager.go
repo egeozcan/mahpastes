@@ -2310,17 +2310,32 @@ func (m *ShareManager) Unfollow(followID int64) error {
 	return nil
 }
 
-// dialByPeerID finds addrs via peerstore (fast path) or DHT (slow path) and
-// opens the stream with a handshake at since_seq = lastSeq.
+// dialByPeerID finds addrs via peerstore/mDNS (fast path) or DHT (slow path)
+// and connects to pid. When ctx carries a deadline (e.g. TestFollowConnection,
+// Follow, TestSyncConnection, JoinSync), it waits for lazy mDNS discovery and
+// WAN DHT bootstrap to warm up instead of failing immediately on an empty table.
 func (m *ShareManager) dialByPeerID(ctx context.Context, pid peer.ID) error {
-	m.EnsureNetworkStarted()
-	// Fast path: cached addrs.
+	return m.dialAnyPeer(ctx, []peer.ID{pid})
+}
+
+func (m *ShareManager) tryFastConnect(ctx context.Context, pid peer.ID) error {
+	if m.host.Network().Connectedness(pid) == network.Connected {
+		return nil
+	}
 	if addrs := m.host.Peerstore().Addrs(pid); len(addrs) > 0 {
 		if err := m.host.Connect(ctx, peer.AddrInfo{ID: pid, Addrs: addrs}); err == nil {
 			return nil
+		} else {
+			return err
 		}
 	}
-	// Slow path: DHT FindPeer.
+	return errors.New("peer not yet discovered")
+}
+
+func (m *ShareManager) dialViaDHT(ctx context.Context, pid peer.ID) error {
+	if m.dht == nil || m.dht.RoutingTable().Size() == 0 {
+		return errors.New("dht find peer: routing table empty")
+	}
 	fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ai, err := m.dht.FindPeer(fctx, pid)
@@ -2329,6 +2344,97 @@ func (m *ShareManager) dialByPeerID(ctx context.Context, pid peer.ID) error {
 	}
 	m.host.Peerstore().AddAddrs(pid, ai.Addrs, time.Hour)
 	return m.host.Connect(ctx, ai)
+}
+
+// dialAnyPeer connects to the first reachable peer in pids.
+func (m *ShareManager) dialAnyPeer(ctx context.Context, pids []peer.ID) error {
+	m.EnsureNetworkStarted()
+	if len(pids) == 0 {
+		return errors.New("no peers to dial")
+	}
+
+	var lastErr error
+	for _, pid := range pids {
+		if err := m.tryFastConnect(ctx, pid); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+
+	// Contexts without a deadline (e.g. followSession, which owns its own outer
+	// reconnect backoff ladder) perform a single DHT pass without blocking.
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		for _, pid := range pids {
+			if err := m.dialViaDHT(ctx, pid); err == nil {
+				return nil
+			} else {
+				lastErr = err
+			}
+		}
+		if lastErr != nil {
+			return lastErr
+		}
+		return errors.New("peer unreachable")
+	}
+
+	// Bounded deadline: race fast LAN mDNS discovery against background WAN DHT
+	// lookups until a peer connects or ctx expires.
+	dialCtx, cancel := context.WithCancel(ctx)
+	dhtDone := make(chan error, len(pids))
+	var dhtWG sync.WaitGroup
+	// LIFO defer order: cancel() runs first to unblock goroutines, then Wait().
+	defer dhtWG.Wait()
+	defer cancel()
+
+	for _, pid := range pids {
+		dhtWG.Add(1)
+		go func(pid peer.ID) {
+			defer dhtWG.Done()
+			ticker := time.NewTicker(200 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if m.dht != nil && m.dht.RoutingTable().Size() > 0 {
+					if err := m.dialViaDHT(dialCtx, pid); err == nil {
+						select {
+						case dhtDone <- nil:
+						default:
+						}
+						return
+					}
+				}
+				select {
+				case <-dialCtx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}(pid)
+	}
+
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		for _, pid := range pids {
+			if err := m.tryFastConnect(dialCtx, pid); err == nil {
+				return nil
+			} else {
+				lastErr = err
+			}
+		}
+		select {
+		case err := <-dhtDone:
+			if err == nil {
+				return nil
+			}
+		case <-ctx.Done():
+			if lastErr != nil {
+				return fmt.Errorf("%w (%v)", lastErr, ctx.Err())
+			}
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // runFollowLoop is the reconnect + receive loop for one follow.

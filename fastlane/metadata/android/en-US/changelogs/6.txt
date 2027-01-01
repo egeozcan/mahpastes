@@ -1,0 +1,2 @@
+Mahpastes 1.11.3:
+- Fix first-attempt invite connection check failing while lazy mDNS / libp2p DHT discovery is still warming up on a fresh install
